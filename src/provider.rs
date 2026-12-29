@@ -133,6 +133,25 @@ fn report(
 }
 
 #[cfg(test)]
+pub fn test_host() -> Report {
+    let mut host = report(
+        Some(Facts {
+            build: Some(20348),
+            memory_mi_b: Some(8192),
+            scratch_mi_b: Some(32768),
+            ..Facts::default()
+        }),
+        100,
+        Some(4),
+        "x86_64",
+    );
+    host.health = "ready";
+    host.provider = "test";
+    host.supported_modes = vec!["machine", "process"];
+    host
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -67,6 +67,7 @@
       "network": "offline",
       "user": "ContainerUser",
       "trust": "trusted-only",
+      "trustedProjects": ["example"],
       "session": "none",
       "limits": {
         "cpu": 4,

@@ -2,6 +2,8 @@
 
 The [CLI](../../src/main.rs) calls the [host probe](../../src/provider.rs) directly for read-only diagnostics. The broker, runtime adapters and other connections below are planned.
 
+For `plan`, the CLI reads a request and an operator catalog. The [resolver](../../src/plan.rs) receives only those inputs, an immutable probe snapshot and the current time. It has no provider handle or access to a reservation ledger.
+
 ```mermaid
 flowchart TD
   UI[Desktop client] --> B[Local Windows broker]
