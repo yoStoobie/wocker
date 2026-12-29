@@ -1,3 +1,4 @@
+use crate::ledger::recovery::{Identity, PreparationProvider, Watch};
 use crate::ledger::{LeaseHandle, Ledger, Refusal, Reservation};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -13,6 +14,7 @@ struct Request {
     operation: String,
     reservation: Option<Reservation>,
     target: Option<LeaseTarget>,
+    after: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -33,6 +35,13 @@ pub struct Response {
     handle: Option<LeaseHandle>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    watch: Option<Watch>,
+}
+
+pub struct Runtime<'a> {
+    pub ledger: &'a mut Ledger,
+    pub provider: &'a mut dyn PreparationProvider,
 }
 
 pub fn dispatch(
@@ -41,10 +50,15 @@ pub fn dispatch(
     caller_sid: Option<&str>,
     projects: &HashMap<String, HashSet<String>>,
     recovered: bool,
-    ledger: Option<&mut Ledger>,
+    runtime: Option<Runtime<'_>>,
     now: i64,
 ) -> Response {
     let mut handle = None;
+    let mut watch = None;
+    let provider_ready = recovered
+        && runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.provider.supports_preparation());
     let code = match (caller_sid, serde_json::from_slice::<Request>(payload)) {
         (None, _) => "FORBIDDEN",
         (Some(_), Err(_)) => "INVALID_REQUEST",
@@ -61,24 +75,27 @@ pub fn dispatch(
                     request.operation.as_str(),
                     request.reservation,
                     request.target,
+                    request.after,
                 ) {
-                    ("status", None, None) => {
+                    ("status", None, None, None) => {
                         if recovered {
                             "OK"
                         } else {
                             "STARTING"
                         }
                     }
-                    ("acquire", Some(reservation), None) => match ledger {
-                        Some(ledger) if recovered => lease_response(
-                            ledger.acquire(&request.project, sid, &reservation, now),
+                    ("acquire", Some(reservation), None, None) => match runtime {
+                        Some(runtime) if recovered => lease_response(
+                            runtime
+                                .ledger
+                                .acquire(&request.project, sid, &reservation, now),
                             &mut handle,
                         ),
                         _ => "STARTING",
                     },
-                    ("inspect", None, Some(target)) => match ledger {
-                        Some(ledger) => lease_response(
-                            ledger.inspect(
+                    ("inspect", None, Some(target), None) => match runtime {
+                        Some(runtime) => lease_response(
+                            runtime.ledger.inspect(
                                 &request.project,
                                 sid,
                                 target.environment_id,
@@ -89,7 +106,43 @@ pub fn dispatch(
                         ),
                         None => "STARTING",
                     },
-                    ("status" | "acquire" | "inspect", _, _) => "INVALID_REQUEST",
+                    ("prepare", None, Some(target), None) => match runtime {
+                        Some(runtime) if recovered => lease_response(
+                            runtime.ledger.prepare(
+                                &request.project,
+                                sid,
+                                Identity {
+                                    id: target.environment_id,
+                                    generation: target.generation,
+                                },
+                                now,
+                                runtime.provider,
+                            ),
+                            &mut handle,
+                        ),
+                        _ => "STARTING",
+                    },
+                    ("watch", None, Some(target), cursor) => match runtime {
+                        Some(runtime) => match runtime.ledger.watch(
+                            &request.project,
+                            sid,
+                            Identity {
+                                id: target.environment_id,
+                                generation: target.generation,
+                            },
+                            cursor.unwrap_or(0),
+                        ) {
+                            Ok(result) => {
+                                watch = Some(result);
+                                "OK"
+                            }
+                            Err(error) => refusal(error),
+                        },
+                        None => "STARTING",
+                    },
+                    ("status" | "acquire" | "inspect" | "prepare" | "watch", _, _, _) => {
+                        "INVALID_REQUEST"
+                    }
                     _ => "UNSUPPORTED_OPERATION",
                 }
             }
@@ -99,9 +152,10 @@ pub fn dispatch(
         request_id,
         code,
         live: true,
-        provider_ready: false,
+        provider_ready: provider_ready && matches!(code, "OK" | "UNSUPPORTED_OPERATION"),
         handle,
         retryable: code == "CAPACITY_UNAVAILABLE",
+        watch,
     }
 }
 
@@ -114,12 +168,20 @@ fn lease_response(
             *handle = Some(lease);
             "OK"
         }
-        Err(Refusal::InvalidRequest) => "INVALID_REQUEST",
-        Err(Refusal::Conflict) => "IDEMPOTENCY_CONFLICT",
-        Err(Refusal::Capacity) => "CAPACITY_UNAVAILABLE",
-        Err(Refusal::Stale) => "STALE_LEASE",
-        Err(Refusal::Missing) => "LEASE_NOT_FOUND",
-        Err(Refusal::Unavailable) => "LEDGER_UNAVAILABLE",
+        Err(error) => refusal(error),
+    }
+}
+
+fn refusal(error: Refusal) -> &'static str {
+    match error {
+        Refusal::InvalidRequest => "INVALID_REQUEST",
+        Refusal::Conflict => "IDEMPOTENCY_CONFLICT",
+        Refusal::Capacity => "CAPACITY_UNAVAILABLE",
+        Refusal::Stale => "STALE_LEASE",
+        Refusal::Missing => "LEASE_NOT_FOUND",
+        Refusal::Unavailable => "LEDGER_UNAVAILABLE",
+        Refusal::Unsupported => "MODE_UNAVAILABLE",
+        Refusal::Uncertain => "OUTCOME_UNCERTAIN",
     }
 }
 

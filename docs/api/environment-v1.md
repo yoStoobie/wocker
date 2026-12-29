@@ -64,7 +64,11 @@ Run Wocker as an own-process Windows service named `Wocker` under LocalSystem us
 
 `wocker broker-request FILE` sends a v1 request to the same authenticated pipe. For `acquire`, supply a `reservation` with `attempt`, `key` and a `budget` with `cpu`, `memoryMiB` and `scratchMiB`. For `inspect`, supply a `target` with `environmentId` and `generation`. Identical replay within the same project and caller returns the stored handle. Changed inputs under that key return `IDEMPOTENCY_CONFLICT`. Expired or mismatched generations return `STALE_LEASE`. Inspection checks both project and owner before returning a handle.
 
-The preview ledger reserves one logical slot and keeps each reservation for 900 seconds. An occupied slot returns retryable `CAPACITY_UNAVAILABLE`. An expired row still occupies the slot until reconciliation can establish its disposition. A restart with existing reservations keeps admission closed. These operations persist metadata only. Provider readiness remains false.
+The preview ledger reserves one logical slot for 900 seconds. An occupied slot returns retryable `CAPACITY_UNAVAILABLE`. Startup releases an expired reservation that has no provider intent. An uncertain or known provider resource retains its slot. The preview reports provider readiness as false until an adapter supports preparation.
+
+`prepare` accepts the same lease target as inspection. After checking ownership, expiry and provider capability, the broker commits preparation intent in SQLite before calling the provider. It records the provider outcome and the resulting state event in a second transaction. Startup observes unfinished intents before accepting reservations. Exact ID and generation evidence confirms ownership. An absent, uncertain, expired or differently owned resource is quarantined with its evidence and retains the slot. The broker does not replay the preparation call during recovery.
+
+`watch` accepts the same target and an optional `after` sequence. It returns up to 16 events in order, with a cursor for the next request. An unknown cursor returns the current handle with `reset` set and a fresh cursor. Both operations use the authenticated owner and keep provider resource identifiers private.
 
 ```text
 reserved -> preparing -> ready -> running -> collecting -> releasing -> released
