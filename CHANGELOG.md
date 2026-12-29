@@ -4,6 +4,8 @@
 
 ### Added
 
+- Added durable SQLite lease reservations, idempotent replay, and ownership-checked inspection.
+
 - Added a local Windows broker status endpoint with named-pipe authentication and project authorization.
 
 - Added dry-run placement previews with resource costs and stable refusal codes.
