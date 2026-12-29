@@ -1,0 +1,32 @@
+# Intended architecture
+
+Design map, 2026-12-29. All components below are planned.
+
+```mermaid
+flowchart TD
+  UI[Desktop client] --> B[Local Windows broker]
+  C[CLI] --> B
+  Q[Existing scheduler] --> W[Enrolled worker]
+  W --> B
+  B --> L[(Leases and image metadata)]
+  B --> P[Provider interface]
+  P --> H[Hyper-V guest]
+  P --> T[Windows container]
+  H --> G[Guest agent and session helper]
+  G --> E[Evidence spool]
+  T --> E
+  E --> W
+```
+
+A developer can launch a persistent workspace through the same broker that creates disposable QA environments. Use a local authenticated connection. Only the worker communicates with its CI controller. A local caller receives results through the broker.
+
+| Resource | Owner | Lifetime |
+| --- | --- | --- |
+| Queue, retry policy, worker identity, physical host limits | Existing scheduler | Fleet |
+| Profile, approved image digests, network policy | Operator | Versioned |
+| Capacity reservation, generation, operation journal | Broker | Attempt plus reconciliation |
+| VM, virtual switch port, scratch disk or writable container layer | Provider | Lease |
+| Named data volume | Project | Until explicit removal |
+| Bounded result bundle | Broker and worker | Until acknowledged and retention expires |
+
+See the [decision](../adr/001-runtime-providers.md), [contract](../api/environment-v1.md) and [build sequence](../plans/2026-12-29-wocker.md).

@@ -1,0 +1,68 @@
+# Environment contract v1
+
+Design draft. These operations are the acceptance target for providers. No endpoint ships yet.
+
+## Request
+
+The caller identifies the project, attempt and idempotency key. The broker authenticates the caller independently and checks project membership. Profile references resolve through an operator-controlled catalog. The requested minimum isolation is a hard constraint.
+
+```json
+{
+  "version": 1,
+  "project": "example",
+  "attempt": "install-42",
+  "key": "install-42.1",
+  "profile": "win11-webview",
+  "workload": "desktop",
+  "isolation": "machine",
+  "lifetime": "disposable",
+  "cpu": 2,
+  "memoryMiB": 6144,
+  "scratchMiB": 12288,
+  "network": "offline",
+  "volumes": [],
+  "timeoutSeconds": 900
+}
+```
+
+| Workload | Allowed isolation | Image family | Readiness |
+| --- | --- | --- | --- |
+| desktop | machine | Generalized Windows guest | Guest agent plus signed-in interactive session and UI probe |
+| headless | machine | Generalized Windows guest | Guest agent and required tools |
+| headless | hypervisor | Windows OCI | Isolated container and command probe |
+| headless | process | Windows OCI | Compatible kernel and command probe, trusted workloads only |
+
+Reject incompatible combinations before reserving capacity. Do not switch modes or substitute another image on failure. An operator can publish separate realizations of the same logical profile for different providers. Record the selected immutable digest, OS build, provider version, toolchain, trust policy and resource limits with each attempt. Reuse requires a match on all execution inputs, including source and command.
+
+## Operations
+
+| Operation | Successful response | Invariant |
+| --- | --- | --- |
+| Probe | Provider ID, API versions, features, limits, health and observation time | Expired observations cannot admit work |
+| Resolve | Immutable plan, budget and rejection reasons | No side effects or host paths from callers |
+| Acquire | Environment ID, generation, lease expiry and state | Identical replay returns the original handle. Conflicting key reuse fails |
+| Inspect / Watch | State, last transition, event sequence, readiness details | Resume after a cursor or fetch current state on a gap |
+| Stage | Verified workspace digest | Reject traversal, links outside the root and expanded size overruns |
+| Exec | Execution ID and bounded event stream, then exit code or infrastructure error | At most one execution per execution key. Ambiguous starts require reconciliation |
+| Attach | Short-lived connection for authorized developer sessions | Observe-only during unattended UI tests |
+| Cancel | Cancellation receipt | Stop the process tree and verify termination |
+| Collect | Immutable result digest, declared files, sizes and hashes | Separate test failure from export failure |
+| Release | Cleanup receipt or quarantine reason | Preserve output spool and named volumes |
+| Reconcile | Observed ownership and next recovery action | Unknown resources are never deleted |
+
+Execution payloads carry an execution key, executable and argument array or an explicit shell plus script, workspace-relative working directory, approved environment values and deadline. Pass secrets through short-lived references. The broker never executes a guest command locally. Use an authenticated local pipe for the client. Keep provider handles private to the broker. Feature negotiation precedes any mutation.
+
+## Lifecycle
+
+```text
+reserved -> preparing -> ready -> running -> collecting -> releasing -> released
+                             \-> stopped -> ready  (developer mode only)
+```
+
+Cancel, timeout or failure from any live state enters termination and collection when safe. An uncertain owner, liveness or upload state blocks reuse. Persist intent before each external mutation, reconcile by environment ID and generation after restart, and fence stale handles. A durable local evidence copy permits guest disposal before remote acknowledgement. Retain the spool until acknowledgement and apply backpressure when space is low.
+
+Only explicitly persistent developer environments may stop and restart with the same private disk. Reset requires confirmation, preserves selected named volumes and creates a fresh generation. A QA lease is single-use. Prewarmed capacity must be clean and unassigned.
+
+## Errors and compatibility
+
+Return a stable code, operation, request ID, retryability, safe detail and affected resource. Distinguish invalid requests, forbidden access, unsupported profiles, unavailable capacity, failed readiness, timeout, lost lease, failed export and uncertain cleanup. Retry temporary capacity errors through the scheduler. Never replay an ambiguous command automatically. Reject unknown major versions and unsupported required fields. Add optional fields compatibly and document breaking changes in an ADR.
