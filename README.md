@@ -62,6 +62,18 @@ cargo clippy --locked --bin wocker --tests -- -D warnings
 cargo test --locked --bin wocker provider::tests
 ```
 
+## Preview placement
+
+```powershell
+.\target\debug\wocker.exe plan examples/job.json
+.\target\debug\wocker.exe plan examples/refused.json
+cargo test --locked --bin wocker plan::tests
+```
+
+The CLI reads the [v1 request](docs/api/environment-v1.md) and uses the bundled [synthetic catalog](examples/profiles.json) by default. Set `WOCKER_CATALOG` to a private operator catalog file to replace it. A missing or invalid override fails closed. Neither the catalog nor the job can grant the host a capability.
+
+The first command previews the image revision, limits, maximum CPU-seconds and MiB-seconds at the deadline, scratch space and readiness checks. Expect `MODE_UNAVAILABLE` until a qualified runtime exists. The second request is refused with `HOST_PATH`. Exit codes are 0 for a fit, 1 for a refusal and 2 for usage. No environment or reservation is created. A project name in a dry run cannot authenticate the caller.
+
 Use [GitHub Issues](https://github.com/yoStoobie/wocker/issues) for public proposals. A useful example includes the workload, whether it needs an interactive desktop or a reboot, and what data must persist.
 
 Read the [guardrails](docs/guardrails.md) and [review responsibilities](docs/ownership.md) before opening a PR. Include the reason for the change, how to verify it, a plan link and a [changelog](CHANGELOG.md) entry. Keep private infrastructure, VM disks, product keys and real QA evidence out of public issues and commits.

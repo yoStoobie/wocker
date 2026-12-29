@@ -67,4 +67,18 @@ Only explicitly persistent developer environments may stop and restart with the 
 
 ## Errors and compatibility
 
+The local preview accepts offline disposable jobs with empty volumes. It requires an exact profile and isolation match. Process isolation additionally requires a trusted project in the catalog and a matching host build. These checks support planning only. The broker must authenticate and authorize execution independently.
+
+| Preview code | Meaning |
+| --- | --- |
+| `OK` | The request fits the observed host for this dry run |
+| `UNSUPPORTED_VERSION` | Job, catalog or probe API major differs from v1 |
+| `STALE_PROBE` | Missing clock, future observation or observation older than 60 seconds |
+| `HOST_PATH` | Host path in an identifier, hostPath field or volume |
+| `ISOLATION_MISMATCH`, `UNSUPPORTED_COMBINATION`, `TRUST_REQUIRED` | Correct the request or obtain an authorized profile |
+| `UNKNOWN_PROFILE`, `INVALID_CATALOG`, `INVALID_REQUEST` | Check the input format and profile metadata |
+| `REQUEST_UNREADABLE`, `CATALOG_UNREADABLE` | Check read access and UTF-8 encoding |
+| `LIMIT_EXCEEDED`, `CAPACITY_UNAVAILABLE` | Profile ceiling exceeded or insufficient verified resources |
+| `MODE_UNAVAILABLE`, `INCOMPATIBLE_HOST` | Host lacks qualification, supported isolation, architecture or build |
+
 Return a stable code, operation, request ID, retryability, safe detail and affected resource. Distinguish invalid requests, forbidden access, unsupported profiles, unavailable capacity, failed readiness, timeout, lost lease, failed export and uncertain cleanup. Retry temporary capacity errors through the scheduler. Never replay an ambiguous command automatically. Reject unknown major versions and unsupported required fields. Add optional fields compatibly and document breaking changes in an ADR.

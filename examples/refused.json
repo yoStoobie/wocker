@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "project": "example",
+  "attempt": "install-42",
+  "key": "install-42.1",
+  "profile": "win11-webview",
+  "workload": "desktop",
+  "isolation": "machine",
+  "lifetime": "disposable",
+  "cpu": 2,
+  "memoryMiB": 6144,
+  "scratchMiB": 12288,
+  "network": "offline",
+  "volumes": [
+    {
+      "hostPath": "C:\\data"
+    }
+  ],
+  "timeoutSeconds": 900
+}
