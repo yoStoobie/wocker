@@ -1,12 +1,14 @@
 use super::dispatch;
+use crate::ledger::Ledger;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, c_void};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Security::Authorization::*;
 use windows_sys::Win32::Security::*;
@@ -22,7 +24,7 @@ const SERVICE: &str = "Wocker";
 const FRAME: usize = 4096;
 const CLIENT_RIGHTS: u32 = FILE_GENERIC_READ | FILE_WRITE_DATA;
 static STOP: AtomicBool = AtomicBool::new(false);
-static PROJECTS: OnceLock<Projects> = OnceLock::new();
+static SETTINGS: OnceLock<(Projects, PathBuf)> = OnceLock::new();
 
 struct Handle(HANDLE);
 impl Drop for Handle {
@@ -56,8 +58,13 @@ fn check(result: i32) -> io::Result<()> {
 
 pub fn run_service(policy: &OsStr) -> io::Result<()> {
     let projects = serde_json::from_slice(&std::fs::read(policy)?)?;
-    PROJECTS
-        .set(projects)
+    let policy_path = Path::new(policy);
+    if !policy_path.is_absolute() || policy_path.extension().and_then(OsStr::to_str) != Some("json")
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    SETTINGS
+        .set((projects, policy_path.with_extension("sqlite")))
         .map_err(|_| io::Error::other("Policy already initialized"))?;
     let mut name = wide(SERVICE);
     let table = [
@@ -78,14 +85,23 @@ unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
     if status.is_null() {
         return;
     }
-    let result = create_pipe(PIPE, PROJECTS.get().unwrap()).and_then(|pipe| {
+    let (projects, ledger_path) = SETTINGS.get().unwrap();
+    let result = create_pipe(PIPE, projects).and_then(|pipe| {
         let source = unsafe { RegisterEventSourceW(null(), wide(SERVICE).as_ptr()) };
         if source.is_null() {
             return Err(io::Error::last_os_error());
         }
         let source = Audit(source);
         report(status, SERVICE_RUNNING, NO_ERROR)?;
-        serve(&pipe, PROJECTS.get().unwrap(), &STOP, Some(&source))
+        let mut ledger = Ledger::open(ledger_path).map_err(io::Error::other)?;
+        let recovered = !ledger.has_reservations().map_err(io::Error::other)?;
+        serve(
+            &pipe,
+            projects,
+            &STOP,
+            Some(&source),
+            Some((&mut ledger, recovered)),
+        )
     });
     let code = result
         .err()
@@ -188,6 +204,7 @@ fn serve(
     projects: &Projects,
     stop: &AtomicBool,
     audit: Option<&Audit>,
+    mut state: Option<(&mut Ledger, bool)>,
 ) -> io::Result<()> {
     for request_id in 1.. {
         if stop.load(Ordering::Relaxed) {
@@ -211,7 +228,24 @@ fn serve(
         }
         if let Ok(payload) = receive(pipe, stop) {
             let sid = caller(pipe);
-            let response = dispatch(request_id, &payload, sid.as_deref(), projects, false);
+            let (ledger, recovered) = match state.as_mut() {
+                Some((ledger, recovered)) => (Some(&mut **ledger), *recovered),
+                None => (None, false),
+            };
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .ok()
+                .and_then(|duration| i64::try_from(duration.as_secs()).ok())
+                .unwrap_or(0);
+            let response = dispatch(
+                request_id,
+                &payload,
+                sid.as_deref(),
+                projects,
+                recovered,
+                ledger,
+                now,
+            );
             if let Some(audit) = audit {
                 let entry = wide(&format!("requestId={request_id} code={}", response.code));
                 check(unsafe {
@@ -359,14 +393,17 @@ fn system_owner(pipe: &Handle) -> bool {
     unsafe { IsWellKnownSid(sid, WinLocalSystemSid) != 0 }
 }
 
-fn exchange(pipe: &Handle, project: &str) -> io::Result<serde_json::Value> {
-    let message = serde_json::to_vec(&serde_json::json!({
+fn status_payload(project: &str) -> io::Result<Vec<u8>> {
+    Ok(serde_json::to_vec(&serde_json::json!({
         "version": 1, "project": project, "operation": "status"
-    }))?;
+    }))?)
+}
+
+fn exchange(pipe: &Handle, message: &[u8]) -> io::Result<serde_json::Value> {
     if message.len() > FRAME {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    send(pipe, &message)?;
+    send(pipe, message)?;
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let mut available = 0;
@@ -394,6 +431,10 @@ fn exchange(pipe: &Handle, project: &str) -> io::Result<serde_json::Value> {
 }
 
 pub fn status(project: &str) -> io::Result<serde_json::Value> {
+    request(&status_payload(project)?)
+}
+
+pub fn request(message: &[u8]) -> io::Result<serde_json::Value> {
     let pipe = connect(PIPE)?;
     if !system_owner(&pipe) {
         return Err(io::Error::new(
@@ -401,7 +442,7 @@ pub fn status(project: &str) -> io::Result<serde_json::Value> {
             "Could not verify the broker pipe owner as LocalSystem",
         ));
     }
-    exchange(&pipe, project)
+    exchange(&pipe, message)
 }
 
 #[cfg(test)]
@@ -429,7 +470,7 @@ mod tests {
             let server = scope.spawn(|| {
                 let pipe = create_pipe(&name, &projects).unwrap();
                 ready.store(true, Ordering::Release);
-                serve(&pipe, &projects, &stop, None).unwrap();
+                serve(&pipe, &projects, &stop, None, None).unwrap();
             });
             let client = (|| {
                 let deadline = Instant::now() + Duration::from_secs(2);
@@ -438,12 +479,14 @@ mod tests {
                 }
                 let pipe =
                     connect(&name).map_err(|err| io::Error::other(format!("connect: {err}")))?;
-                let allowed = exchange(&pipe, "allowed")
+                let allowed = exchange(&pipe, &status_payload("allowed")?)
                     .map_err(|err| io::Error::other(format!("exchange: {err}")))?;
                 drop(pipe);
                 while Instant::now() < deadline {
                     match connect(&name) {
-                        Ok(pipe) => return Ok((allowed, exchange(&pipe, "elsewhere")?)),
+                        Ok(pipe) => {
+                            return Ok((allowed, exchange(&pipe, &status_payload("elsewhere")?)?));
+                        }
                         Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
                             std::thread::sleep(Duration::from_millis(20));
                         }

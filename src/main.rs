@@ -35,11 +35,20 @@ fn main() {
             }
         }
         #[cfg(windows)]
-        [command, project] if command == "broker-status" => {
-            let result = project
-                .to_str()
-                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))
-                .and_then(wocker::broker::windows::status);
+        [command, input] if command == "broker-status" || command == "broker-request" => {
+            let result = if command == "broker-status" {
+                input
+                    .to_str()
+                    .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))
+                    .and_then(wocker::broker::windows::status)
+            } else {
+                use std::io::Read;
+                std::fs::File::open(input).and_then(|file| {
+                    let mut payload = Vec::new();
+                    file.take(4097).read_to_end(&mut payload)?;
+                    wocker::broker::windows::request(&payload)
+                })
+            };
             match result {
                 Ok(response) => {
                     println!("{response}");
@@ -48,13 +57,15 @@ fn main() {
                     }
                 }
                 Err(error) => {
-                    eprintln!("Broker status failed: {error}");
+                    eprintln!("Broker request failed: {error}");
                     std::process::exit(1);
                 }
             }
         }
         _ => {
-            eprintln!("Usage: wocker doctor | wocker plan job.json | wocker broker-status PROJECT");
+            eprintln!(
+                "Usage: wocker doctor | wocker plan job.json | wocker broker-status PROJECT | wocker broker-request FILE"
+            );
             std::process::exit(2);
         }
     }
