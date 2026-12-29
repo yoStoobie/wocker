@@ -28,6 +28,17 @@ fn main() {
             }
         }
         #[cfg(windows)]
+        [command, path] if command == "guest-probe" => {
+            if wocker::guest::windows::probe_child(std::path::Path::new(path), |report| {
+                println!("{report}")
+            })
+            .is_err()
+            {
+                eprintln!("Guest probe failed");
+                std::process::exit(1);
+            }
+        }
+        #[cfg(windows)]
         [command, path] if command == "broker-service" => {
             if wocker::broker::windows::run_service(path).is_err() {
                 eprintln!("Broker service failed to start");
