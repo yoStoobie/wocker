@@ -60,6 +60,30 @@ try {
         throw 'Broker admitted another reservation while the test slot was occupied.'
     }
     Write-Output 'PASS reservation, replay and capacity refusal'
+
+    Restart-Service -Name Wocker
+    $request.reservation.key = 'smoke-1'
+    $request | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $requestFile -Encoding Ascii
+    $recovered = & $exe broker-request $requestFile | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$recovered.handle -or
+        (ConvertTo-Json $recovered.handle -Compress) -ne (ConvertTo-Json $first.handle -Compress)) {
+        throw 'Broker restart lost or replaced the persisted reservation.'
+    }
+    Start-Sleep -Milliseconds 100
+    $watch = @{
+        version = 1
+        operation = 'watch'
+        project = 'allowed'
+        target = @{ environmentId = $first.handle.environmentId; generation = $first.handle.generation }
+        after = 100
+    }
+    $watch | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $requestFile -Encoding Ascii
+    $response = & $exe broker-request $requestFile | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$response.watch.reset -or
+        $response.watch.handle.environmentId -ne $first.handle.environmentId) {
+        throw 'Broker restart returned the wrong lease snapshot.'
+    }
+    Write-Output 'PASS restart recovery and cursor reset'
 }
 finally {
     if ($created) {
