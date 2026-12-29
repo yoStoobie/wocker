@@ -2,6 +2,8 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::{path::Path, time::Duration};
 
+pub mod recovery;
+
 #[derive(Debug, Deserialize, PartialEq, Eq, Clone, Copy)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Budget {
@@ -35,6 +37,8 @@ pub enum Refusal {
     Stale,
     Missing,
     Unavailable,
+    Unsupported,
+    Uncertain,
 }
 
 impl From<rusqlite::Error> for Refusal {
@@ -55,10 +59,15 @@ impl Ledger {
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(Duration::from_secs(2))?;
         conn.pragma_update(None, "synchronous", "FULL")?;
+        conn.pragma_update(None, "foreign_keys", true)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         match tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? {
-            0 => tx.execute_batch(include_str!("../migrations/0001_leases.sql"))?,
-            1 => {}
+            0 => {
+                tx.execute_batch(include_str!("../migrations/0001_leases.sql"))?;
+                tx.execute_batch(include_str!("../migrations/0002_operation_journal.sql"))?;
+            }
+            1 => tx.execute_batch(include_str!("../migrations/0002_operation_journal.sql"))?,
+            2 => {}
             _ => return Err(rusqlite::Error::InvalidQuery),
         }
         tx.commit()?;
@@ -106,14 +115,18 @@ impl Ledger {
             if attempt != request.attempt || budget != request.budget {
                 return Err(Refusal::Conflict);
             }
-            if handle.expires_at <= now || handle.state != "reserved" {
+            if handle.expires_at <= now
+                || matches!(handle.state.as_str(), "released" | "quarantined")
+            {
                 return Err(Refusal::Stale);
             }
             return Ok(handle);
         }
-        if tx.query_row("SELECT EXISTS(SELECT 1 FROM leases)", [], |row| {
-            row.get::<_, bool>(0)
-        })? {
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM leases WHERE state <> 'released')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
             return Err(Refusal::Capacity);
         }
         let handle = tx.query_row(
@@ -124,6 +137,7 @@ impl Ledger {
             params![project, owner, request.attempt, request.key, expires_at, cpu, memory_mi_b, scratch_mi_b],
             read_handle,
         )?;
+        recovery::event(&tx, (&handle).into(), "reserved", None)?;
         tx.commit()?;
         Ok(handle)
     }

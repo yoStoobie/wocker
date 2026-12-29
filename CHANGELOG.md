@@ -4,6 +4,8 @@
 
 ### Added
 
+- Added broker restart reconciliation and an ordered, ownership-checked lease event stream.
+
 - Added durable SQLite lease reservations, idempotent replay, and ownership-checked inspection.
 
 - Added a local Windows broker status endpoint with named-pipe authentication and project authorization.

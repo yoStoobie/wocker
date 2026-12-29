@@ -1,5 +1,6 @@
-use super::dispatch;
+use super::{Runtime, dispatch};
 use crate::ledger::Ledger;
+use crate::ledger::recovery::UnconfiguredProvider;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, c_void};
 use std::io;
@@ -94,13 +95,19 @@ unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
         let source = Audit(source);
         report(status, SERVICE_RUNNING, NO_ERROR)?;
         let mut ledger = Ledger::open(ledger_path).map_err(io::Error::other)?;
-        let recovered = !ledger.has_reservations().map_err(io::Error::other)?;
+        let mut provider = UnconfiguredProvider;
+        ledger
+            .reconcile(&mut provider, now())
+            .map_err(io::Error::other)?;
         serve(
             &pipe,
             projects,
             &STOP,
             Some(&source),
-            Some((&mut ledger, recovered)),
+            Some(Runtime {
+                ledger: &mut ledger,
+                provider: &mut provider,
+            }),
         )
     });
     let code = result
@@ -199,12 +206,20 @@ impl Drop for Audit {
     }
 }
 
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| i64::try_from(duration.as_secs()).ok())
+        .unwrap_or(0)
+}
+
 fn serve(
     pipe: &Handle,
     projects: &Projects,
     stop: &AtomicBool,
     audit: Option<&Audit>,
-    mut state: Option<(&mut Ledger, bool)>,
+    mut state: Option<Runtime<'_>>,
 ) -> io::Result<()> {
     for request_id in 1.. {
         if stop.load(Ordering::Relaxed) {
@@ -228,23 +243,19 @@ fn serve(
         }
         if let Ok(payload) = receive(pipe, stop) {
             let sid = caller(pipe);
-            let (ledger, recovered) = match state.as_mut() {
-                Some((ledger, recovered)) => (Some(&mut **ledger), *recovered),
-                None => (None, false),
-            };
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .ok()
-                .and_then(|duration| i64::try_from(duration.as_secs()).ok())
-                .unwrap_or(0);
+            let recovered = state.is_some();
+            let runtime = state.as_mut().map(|state| Runtime {
+                ledger: &mut *state.ledger,
+                provider: &mut *state.provider,
+            });
             let response = dispatch(
                 request_id,
                 &payload,
                 sid.as_deref(),
                 projects,
                 recovered,
-                ledger,
-                now,
+                runtime,
+                now(),
             );
             if let Some(audit) = audit {
                 let entry = wide(&format!("requestId={request_id} code={}", response.code));

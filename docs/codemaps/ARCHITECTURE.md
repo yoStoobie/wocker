@@ -4,6 +4,8 @@ The [CLI](../../src/main.rs) calls the [host probe](../../src/provider.rs) direc
 
 For `plan`, the CLI reads a request and an operator catalog. The [resolver](../../src/plan.rs) receives only those inputs, an immutable probe snapshot and the current time. It has no provider handle or access to a reservation ledger.
 
+The broker's [startup recovery](../../src/ledger/recovery.rs) observes unfinished preparation intents before enabling admission. The same module records ordered lease events and returns a current snapshot when a cursor has no matching event.
+
 ```mermaid
 flowchart TD
   UI[Desktop client] --> B[Local Windows broker]

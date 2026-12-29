@@ -2,7 +2,8 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
-use wocker::broker::dispatch;
+use wocker::broker::{Runtime, dispatch};
+use wocker::ledger::recovery::UnconfiguredProvider;
 use wocker::ledger::{Budget, Ledger, Refusal, Reservation};
 
 struct Database(PathBuf);
@@ -124,6 +125,7 @@ fn broker_only_returns_handles_to_the_authenticated_owner() {
     let request = json!({"version":1,"operation":"acquire","project":"build","reservation":{
         "attempt":"install","key":"key","budget":{"cpu":2,"memoryMiB":4096,"scratchMiB":8192}
     }});
+    let mut provider = UnconfiguredProvider;
     let mut send = |sid: &str, request: &Value, recovered| {
         serde_json::to_value(dispatch(
             1,
@@ -131,7 +133,10 @@ fn broker_only_returns_handles_to_the_authenticated_owner() {
             Some(sid),
             &projects,
             recovered,
-            Some(&mut ledger),
+            Some(Runtime {
+                ledger: &mut ledger,
+                provider: &mut provider,
+            }),
             100,
         ))
         .unwrap()
@@ -153,4 +158,140 @@ fn broker_only_returns_handles_to_the_authenticated_owner() {
     let refused = send("other", &different, true);
     assert_eq!(refused["code"], "CAPACITY_UNAVAILABLE");
     assert_eq!(refused["retryable"], true);
+}
+
+#[derive(Default)]
+struct InterruptedProvider {
+    owner: Option<wocker::ledger::recovery::Identity>,
+    mutations: usize,
+    crash_after_write: bool,
+}
+
+impl wocker::ledger::recovery::PreparationProvider for InterruptedProvider {
+    fn supports_preparation(&self) -> bool {
+        true
+    }
+
+    fn prepare(
+        &mut self,
+        id: wocker::ledger::recovery::Identity,
+    ) -> wocker::ledger::recovery::Observation {
+        if self.crash_after_write {
+            self.owner = Some(id);
+            self.mutations += 1;
+        }
+        panic!("injected interruption")
+    }
+
+    fn observe(
+        &mut self,
+        _: wocker::ledger::recovery::Identity,
+    ) -> wocker::ledger::recovery::Observation {
+        match self.owner {
+            Some(owner) => {
+                wocker::ledger::recovery::Observation::Owned(owner, "private-provider-id".into())
+            }
+            None => wocker::ledger::recovery::Observation::Absent,
+        }
+    }
+}
+
+#[test]
+fn restart_observes_intent_without_repeating_provider_work() {
+    for crash_after_write in [false, true] {
+        let database = Database::new();
+        let mut ledger = database.open();
+        let handle = ledger
+            .acquire("build", "owner", &reservation("key"), 100)
+            .unwrap();
+        let id = (&handle).into();
+        let checkpoint = ledger.watch("build", "owner", id, 0).unwrap();
+        let mut provider = InterruptedProvider {
+            crash_after_write,
+            ..Default::default()
+        };
+        let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = ledger.prepare("build", "owner", id, 101, &mut provider);
+        }));
+        assert!(interrupted.is_err());
+        drop(ledger);
+        let mut ledger = database.open();
+        ledger.reconcile(&mut provider, 102).unwrap();
+        ledger.reconcile(&mut provider, 102).unwrap();
+        assert_eq!(provider.mutations, usize::from(crash_after_write));
+        let events = ledger
+            .watch("build", "owner", id, checkpoint.cursor)
+            .unwrap();
+        let state = if crash_after_write {
+            "ready"
+        } else {
+            "quarantined"
+        };
+        assert_eq!(events.handle.state, state);
+        assert_eq!(
+            events
+                .events
+                .iter()
+                .map(|e| e.state.as_str())
+                .collect::<Vec<_>>(),
+            ["preparing", state]
+        );
+        assert_eq!(
+            events.events[1].reason.as_deref(),
+            if crash_after_write {
+                None
+            } else {
+                Some("outcome-unconfirmed")
+            }
+        );
+        assert!(
+            !serde_json::to_string(&events)
+                .unwrap()
+                .contains("private-provider-id")
+        );
+        let reset = ledger
+            .watch("build", "owner", id, events.cursor + 100)
+            .unwrap();
+        assert!(reset.reset);
+        assert!(reset.events.is_empty());
+        assert_eq!(reset.handle.state, state);
+        assert_eq!(reset.cursor, events.cursor);
+        assert_eq!(
+            ledger.acquire("build", "owner", &reservation("other"), 103),
+            Err(Refusal::Capacity)
+        );
+    }
+}
+
+#[test]
+fn restart_preserves_an_unknown_generation_and_releases_only_empty_reservations() {
+    let database = Database::new();
+    let mut ledger = database.open();
+    let first = ledger
+        .acquire("build", "owner", &reservation("expired"), 1)
+        .unwrap();
+    ledger.reconcile(&mut UnconfiguredProvider, 901).unwrap();
+    let released = ledger.watch("build", "owner", (&first).into(), 0).unwrap();
+    assert_eq!(released.handle.state, "released");
+    let lease = ledger
+        .acquire("build", "owner", &reservation("next"), 902)
+        .unwrap();
+    assert_ne!(lease.environment_id, first.environment_id);
+    let id = (&lease).into();
+    let mut provider = InterruptedProvider::default();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = ledger.prepare("build", "owner", id, 903, &mut provider);
+    }));
+    provider.owner = Some(wocker::ledger::recovery::Identity {
+        id: lease.environment_id,
+        generation: lease.generation + 1,
+    });
+    ledger.reconcile(&mut provider, 904).unwrap();
+    let watch = ledger.watch("build", "owner", id, 0).unwrap();
+    assert_eq!(watch.handle.state, "quarantined");
+    assert_eq!(
+        watch.events.last().unwrap().reason.as_deref(),
+        Some("ownership-unverified")
+    );
+    assert_eq!(provider.mutations, 0);
 }
