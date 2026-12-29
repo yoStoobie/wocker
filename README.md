@@ -14,6 +14,8 @@ The Windows service and CLI will use Rust and Cargo. SQLite will store leases an
 
 ## Pick the environment by workload
 
+Before selecting a machine, check [host eligibility and pilot gaps](docs/hosts.md).
+
 | I need to… | Planned environment | What survives |
 | --- | --- | --- |
 | Test install, upgrade, reboot or uninstall | Disposable Hyper-V desktop with a signed-in user | Declared results, logs and approved captures |
