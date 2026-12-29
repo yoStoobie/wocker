@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use wocker::broker::{Runtime, dispatch};
-use wocker::ledger::recovery::UnconfiguredProvider;
+use wocker::ledger::recovery::{Identity, Observation, PreparationProvider, UnconfiguredProvider};
 use wocker::ledger::{Budget, Ledger, Refusal, Reservation};
 
 struct Database(PathBuf);
@@ -145,6 +145,13 @@ fn broker_only_returns_handles_to_the_authenticated_owner() {
     assert_eq!(send("owner", &request, false)["code"], "STARTING");
     let reply = send("owner", &request, true);
     assert_eq!(reply["code"], "OK");
+    assert_eq!(send("owner", &request, true)["handle"], reply["handle"]);
+    let mut changed = request.clone();
+    changed["reservation"]["budget"]["cpu"] = json!(3);
+    assert_eq!(
+        send("owner", &changed, true)["code"],
+        "IDEMPOTENCY_CONFLICT"
+    );
     let target = json!({
         "environmentId":reply["handle"]["environmentId"],"generation":reply["handle"]["generation"]
     });
@@ -153,11 +160,97 @@ fn broker_only_returns_handles_to_the_authenticated_owner() {
     let denied = send("other", &inspect, true);
     assert_eq!(denied["code"], "LEASE_NOT_FOUND");
     assert!(denied.get("handle").is_none());
-    let mut different = request;
+    let mut different = request.clone();
     different["reservation"]["key"] = json!("other-key");
     let refused = send("other", &different, true);
     assert_eq!(refused["code"], "CAPACITY_UNAVAILABLE");
     assert_eq!(refused["retryable"], true);
+}
+
+fn prepare_request(
+    ledger: &mut Ledger,
+    provider: &mut dyn PreparationProvider,
+    caller: &str,
+    id: Identity,
+) -> Value {
+    let projects = [("build".into(), ["owner".into(), "other".into()].into())].into();
+    let request = json!({
+        "version": 1,
+        "operation": "prepare",
+        "project": "build",
+        "target": { "environmentId": id.id, "generation": id.generation }
+    });
+    serde_json::to_value(dispatch(
+        1,
+        &serde_json::to_vec(&request).unwrap(),
+        Some(caller),
+        &projects,
+        true,
+        Some(Runtime { ledger, provider }),
+        101,
+    ))
+    .unwrap()
+}
+
+#[derive(Default)]
+struct CountingProvider {
+    enabled: bool,
+    mutations: usize,
+}
+
+impl PreparationProvider for CountingProvider {
+    fn supports_preparation(&self) -> bool {
+        self.enabled
+    }
+
+    fn prepare(&mut self, owner: Identity) -> Observation {
+        self.mutations += 1;
+        Observation::Owned(owner, "synthetic-resource".into())
+    }
+
+    fn observe(&mut self, _: Identity) -> Observation {
+        Observation::Unknown
+    }
+}
+
+#[test]
+fn authorization_and_capability_precede_every_provider_write() {
+    let database = Database::new();
+    let mut ledger = database.open();
+    let first = ledger
+        .acquire("build", "owner", &reservation("key"), 100)
+        .unwrap();
+    let id = (&first).into();
+    let mut enabled = CountingProvider {
+        enabled: true,
+        ..Default::default()
+    };
+    let mut disabled = CountingProvider::default();
+    for (caller, code) in [("outsider", "FORBIDDEN"), ("other", "LEASE_NOT_FOUND")] {
+        let refusal = prepare_request(&mut ledger, &mut enabled, caller, id);
+        assert_eq!(refusal["code"], code);
+        assert!(refusal.get("handle").is_none());
+    }
+    let stale = Identity {
+        generation: first.generation + 1,
+        ..id
+    };
+    assert_eq!(
+        prepare_request(&mut ledger, &mut enabled, "owner", stale)["code"],
+        "STALE_LEASE"
+    );
+    assert_eq!(
+        prepare_request(&mut ledger, &mut disabled, "owner", id)["code"],
+        "MODE_UNAVAILABLE"
+    );
+    assert_eq!(enabled.mutations, 0);
+    assert_eq!(disabled.mutations, 0);
+    let first = prepare_request(&mut ledger, &mut enabled, "owner", id);
+    assert_eq!(first["code"], "OK");
+    assert_eq!(first["handle"]["state"], "ready");
+    let retry = prepare_request(&mut ledger, &mut enabled, "owner", id);
+    assert_eq!(retry["handle"], first["handle"]);
+    assert_eq!(enabled.mutations, 1);
 }
 
 #[derive(Default)]
@@ -211,7 +304,7 @@ fn restart_observes_intent_without_repeating_provider_work() {
             ..Default::default()
         };
         let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = ledger.prepare("build", "owner", id, 101, &mut provider);
+            let _ = prepare_request(&mut ledger, &mut provider, "owner", id);
         }));
         assert!(interrupted.is_err());
         drop(ledger);

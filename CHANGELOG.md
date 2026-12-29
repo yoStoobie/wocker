@@ -4,6 +4,8 @@
 
 ### Added
 
+- Added broker conformance checks for authorization, retries, startup recovery and provider write counts.
+
 - Added broker restart reconciliation and an ordered, ownership-checked lease event stream.
 
 - Added durable SQLite lease reservations, idempotent replay, and ownership-checked inspection.
