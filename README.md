@@ -4,7 +4,7 @@
 
 Wocker is a proposed Windows service, CLI and desktop app. The goal is to test an installer on a clean Windows desktop, collect evidence, discard the changes and repeat without building a permanent machine for every test.
 
-**Status · Design stage.** This repository contains the plan and contracts. There is no executable, installer or published Windows image yet.
+**Status · Read-only CLI preview.** Inspect a host with `wocker doctor`. Provisioning, the Windows service and the desktop app are planned. No Windows media is included.
 
 [Implementation plan](docs/plans/2026-12-29-wocker.md) · [Architecture](docs/codemaps/ARCHITECTURE.md) · [Provider contract](docs/api/environment-v1.md) · [Decision record](docs/adr/001-runtime-providers.md)
 
@@ -44,7 +44,25 @@ Get-Content docs/plans/2026-12-29-wocker.md
 .\scripts\check-docs.ps1
 ```
 
-The PowerShell check validates local documentation links and the example request. No dependencies, environment variables or elevated permissions are needed to read the design. Build, run and application test commands will arrive with the first runnable milestone. Use [GitHub Issues](https://github.com/yoStoobie/wocker/issues) for public proposals. A useful example includes the workload, whether it needs an interactive desktop or a reboot, and what data must persist.
+The PowerShell check validates local documentation links and the example request. With a stable Rust toolchain supporting edition 2024 and the platform linker, run these commands from the repository root.
+
+```powershell
+cargo build --locked --bin wocker
+.\target\debug\wocker.exe doctor
+```
+
+The [synthetic report](examples/doctor.json) shows the JSON format. The timestamp is Unix seconds in UTC. CPU counts available threads. Memory and scratch show free physical memory and free system-drive space in MiB before reserves. On Windows the probe uses Windows PowerShell without profiles or elevation. Unknown observations stay null. Service state alone cannot establish [eligibility](docs/hosts.md), so supported modes remain empty until a qualified provider is available.
+
+For changes to the host probe, scope verification to the provider cases.
+
+```powershell
+codebaseiq diff-impact --base origin/dev --json
+cargo fmt --check
+cargo clippy --locked --bin wocker --tests -- -D warnings
+cargo test --locked --bin wocker provider::tests
+```
+
+Use [GitHub Issues](https://github.com/yoStoobie/wocker/issues) for public proposals. A useful example includes the workload, whether it needs an interactive desktop or a reboot, and what data must persist.
 
 Read the [guardrails](docs/guardrails.md) and [review responsibilities](docs/ownership.md) before opening a PR. Include the reason for the change, how to verify it, a plan link and a [changelog](CHANGELOG.md) entry. Keep private infrastructure, VM disks, product keys and real QA evidence out of public issues and commits.
 

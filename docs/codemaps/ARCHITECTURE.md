@@ -1,6 +1,6 @@
 # Intended architecture
 
-Design map, 2026-12-29. All components below are planned.
+The [CLI](../../src/main.rs) calls the [host probe](../../src/provider.rs) directly for read-only diagnostics. The broker, runtime adapters and other connections below are planned.
 
 ```mermaid
 flowchart TD
