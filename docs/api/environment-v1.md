@@ -4,6 +4,8 @@ Design draft. These operations are the acceptance target for providers. No endpo
 
 ## Request
 
+The [starter catalog](../../examples/profiles.json) contains synthetic digests for dry runs only. Before live use an operator must approve the media and licensing, verify each digest and publish a new immutable revision. Only the operator can authorize trusted workloads for process isolation.
+
 The caller identifies the project, attempt and idempotency key. The broker authenticates the caller independently and checks project membership. Profile references resolve through an operator-controlled catalog. The requested minimum isolation is a hard constraint.
 
 ```json

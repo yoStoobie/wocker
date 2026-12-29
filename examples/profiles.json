@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "syntheticDigests": true,
+  "liveUseRequires": [
+    "operator-media-approval",
+    "operator-licensing-approval"
+  ],
+  "profiles": {
+    "win11-clean": {
+      "revision": "win11-clean-r1",
+      "architecture": "x86_64",
+      "os": "Windows 11 Enterprise",
+      "build": 26100,
+      "imageDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "workload": "desktop",
+      "isolation": "machine",
+      "network": "offline",
+      "user": "standard",
+      "trust": "isolated",
+      "session": "interactive",
+      "limits": {
+        "cpu": 4,
+        "memoryMiB": 8192,
+        "scratchMiB": 24576,
+        "timeoutSeconds": 1800
+      },
+      "readiness": [
+        "guest-agent",
+        "signed-in",
+        "ui"
+      ]
+    },
+    "win11-webview": {
+      "revision": "win11-webview-r1",
+      "architecture": "x86_64",
+      "os": "Windows 11 Enterprise",
+      "build": 26100,
+      "imageDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "workload": "desktop",
+      "isolation": "machine",
+      "network": "offline",
+      "user": "standard",
+      "trust": "isolated",
+      "session": "interactive",
+      "limits": {
+        "cpu": 4,
+        "memoryMiB": 8192,
+        "scratchMiB": 24576,
+        "timeoutSeconds": 1800
+      },
+      "readiness": [
+        "guest-agent",
+        "signed-in",
+        "ui",
+        "webview2",
+        "msbuild"
+      ]
+    },
+    "servercore-trusted": {
+      "revision": "servercore-trusted-r1",
+      "architecture": "x86_64",
+      "os": "Windows Server Core LTSC 2022",
+      "build": 20348,
+      "imageDigest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "workload": "headless",
+      "isolation": "process",
+      "network": "offline",
+      "user": "ContainerUser",
+      "trust": "trusted-only",
+      "session": "none",
+      "limits": {
+        "cpu": 4,
+        "memoryMiB": 8192,
+        "scratchMiB": 24576,
+        "timeoutSeconds": 1800
+      },
+      "readiness": [
+        "compatible-kernel",
+        "command"
+      ]
+    }
+  }
+}
