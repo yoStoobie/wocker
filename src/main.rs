@@ -27,8 +27,34 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        #[cfg(windows)]
+        [command, path] if command == "broker-service" => {
+            if wocker::broker::windows::run_service(path).is_err() {
+                eprintln!("Broker service failed to start");
+                std::process::exit(1);
+            }
+        }
+        #[cfg(windows)]
+        [command, project] if command == "broker-status" => {
+            let result = project
+                .to_str()
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))
+                .and_then(wocker::broker::windows::status);
+            match result {
+                Ok(response) => {
+                    println!("{response}");
+                    if response["code"] != "OK" && response["code"] != "STARTING" {
+                        std::process::exit(1);
+                    }
+                }
+                Err(error) => {
+                    eprintln!("Broker status failed: {error}");
+                    std::process::exit(1);
+                }
+            }
+        }
         _ => {
-            eprintln!("Usage: wocker doctor | wocker plan job.json");
+            eprintln!("Usage: wocker doctor | wocker plan job.json | wocker broker-status PROJECT");
             std::process::exit(2);
         }
     }

@@ -1,6 +1,6 @@
 # Intended architecture
 
-The [CLI](../../src/main.rs) calls the [host probe](../../src/provider.rs) directly for read-only diagnostics. The broker, runtime adapters and other connections below are planned.
+The [CLI](../../src/main.rs) calls the [host probe](../../src/provider.rs) directly for read-only diagnostics. It queries the [Windows broker](../../src/broker/windows.rs) over a local named pipe for service status. Runtime adapters, leases and the other connections below are planned.
 
 For `plan`, the CLI reads a request and an operator catalog. The [resolver](../../src/plan.rs) receives only those inputs, an immutable probe snapshot and the current time. It has no provider handle or access to a reservation ledger.
 
