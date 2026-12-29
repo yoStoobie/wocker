@@ -1,0 +1,21 @@
+{
+  "provider": "windows-host",
+  "providerVersion": "0.1.0",
+  "apiVersion": 1,
+  "observedAt": 1798502400,
+  "health": "unqualified",
+  "architecture": "x86_64",
+  "resources": {
+    "cpu": 4,
+    "memoryMiB": 8192,
+    "scratchMiB": 32768
+  },
+  "build": 26100,
+  "hyperVRunning": true,
+  "containerdRunning": false,
+  "supportedModes": [],
+  "reasons": [
+    "Verify Hyper-V placement, licensing and interactive guest readiness.",
+    "Check the container runtime and compatible Windows images."
+  ]
+}

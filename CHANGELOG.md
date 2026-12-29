@@ -4,6 +4,7 @@
 
 ### Added
 
+- Added the read-only Rust CLI and a synthetic Windows host report.
 - Added sample profiles for clean desktops, WebView2 development and trusted headless commands.
 - Documented Windows host qualification and per-mode pilot blockers.
 - Defined design targets for disposable Windows desktops, headless containers, persistent development volumes and a staged QA fleet pilot.
