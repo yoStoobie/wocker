@@ -56,6 +56,14 @@ Execution payloads carry an execution key, executable and argument array or an e
 
 ## Lifecycle
 
+### Guest bootstrap probe
+
+Build `wocker` and `guest` with Cargo on Windows. The operator registers Hyper-V socket service GUID `6efb30b7-54d3-4314-a7c5-94af852a6671` on the host using [Microsoft's integration service setup](https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/make-integration-service). This probe requires a Hyper-V host and a live Windows child.
+
+For one lease, the trusted provisioner places a private JSON bootstrap file on each endpoint with `environmentId`, `generation`, `child` (the Hyper-V VM GUID) and `credential` (a fresh 32-byte random token encoded as 64 hex characters). Restrict file access to the endpoint accounts and place the guest copy only in the specialized child. Run `wocker guest-probe <bootstrap-file>` on the host and `guest <bootstrap-file>` in the child. Each endpoint consumes its token file. A failed exchange after consumption requires a fresh provisioned token.
+
+The host checks the VM ID from the socket rather than relying on the message's child field. A guest tool report applies only while the connection is open. Desktop readiness stays unknown. A disconnect or deadline invalidates the tool report. The probe does not accept guest commands or expose token values in output.
+
 ### Local broker status
 
 The Windows service accepts a v1 JSON message with `version`, `project` and `operation` fields. The supported operation is `status`. The server derives the caller SID from the pipe client token and checks it against the project membership policy. The response includes a server-generated request ID, a code, service liveness and provider readiness. During recovery, authorized callers receive `STARTING` with liveness true and provider readiness false. Missing or out-of-project identities receive `FORBIDDEN`. Other operations return `UNSUPPORTED_OPERATION`. Status responses contain no provider handles.

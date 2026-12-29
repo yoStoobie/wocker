@@ -6,6 +6,8 @@ For `plan`, the CLI reads a request and an operator catalog. The [resolver](../.
 
 The broker's [startup recovery](../../src/ledger/recovery.rs) observes unfinished preparation intents before enabling admission. The same module records ordered lease events and returns a current snapshot when a cursor has no matching event.
 
+The [guest bootstrap probe](../../src/guest/windows.rs) verifies the socket peer VM and lease generation before accepting a guest tool report. The [guest executable](../../src/bin/guest.rs) connects to its parent over Hyper-V sockets. The interactive session helper remains a separate component.
+
 ```mermaid
 flowchart TD
   UI[Desktop client] --> B[Local Windows broker]

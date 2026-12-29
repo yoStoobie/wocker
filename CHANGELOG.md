@@ -4,6 +4,8 @@
 
 ### Added
 
+- Added a lease-bound guest bootstrap probe over host-only Hyper-V sockets.
+
 - Added broker conformance checks for authorization, retries, startup recovery and provider write counts.
 
 - Added broker restart reconciliation and an ordered, ownership-checked lease event stream.
