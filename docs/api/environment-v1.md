@@ -56,6 +56,12 @@ Execution payloads carry an execution key, executable and argument array or an e
 
 ## Lifecycle
 
+### Local broker status
+
+The Windows service accepts a v1 JSON message with `version`, `project` and `operation` fields. The supported operation is `status`. The server derives the caller SID from the pipe client token and checks it against the project membership policy. The response includes a server-generated request ID, a code, service liveness and provider readiness. During recovery, authorized callers receive `STARTING` with liveness true and provider readiness false. Missing or out-of-project identities receive `FORBIDDEN`. Other operations return `UNSUPPORTED_OPERATION`. Status responses contain no provider handles.
+
+Run Wocker as an own-process Windows service named `Wocker` under LocalSystem using `wocker.exe broker-service <absolute-policy-path>`. The policy file maps project names to arrays of Windows user SIDs. Place the service binary and policy in directories writable only by administrators and SYSTEM. Restart the service after policy changes. Use `wocker broker-status PROJECT` from an allowed user's session. The pipe rejects remote connections, caps messages at 4 KiB and limits each read to two seconds. The service writes request IDs and response codes to the Windows Application log.
+
 ```text
 reserved -> preparing -> ready -> running -> collecting -> releasing -> released
                              \-> stopped -> ready  (developer mode only)

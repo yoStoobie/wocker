@@ -4,6 +4,8 @@
 
 ### Added
 
+- Added a local Windows broker status endpoint with named-pipe authentication and project authorization.
+
 - Added dry-run placement previews with resource costs and stable refusal codes.
 - Added the read-only Rust CLI and a synthetic Windows host report.
 - Added sample profiles for clean desktops, WebView2 development and trusted headless commands.
