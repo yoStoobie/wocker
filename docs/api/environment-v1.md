@@ -1,6 +1,6 @@
 # Environment contract v1
 
-Design draft. These operations are the acceptance target for providers. No endpoint ships yet.
+Historical read-only placement and Windows reservation contracts. Use the [local service](worker-v1.md) for execution.
 
 ## Request
 
@@ -29,7 +29,7 @@ The caller identifies the project, attempt and idempotency key. The broker authe
 
 | Workload | Allowed isolation | Image family | Readiness |
 | --- | --- | --- | --- |
-| desktop | machine | Generalized Windows guest | Guest agent plus signed-in interactive session and UI probe |
+| desktop | machine | Generalized Windows or approved Ubuntu desktop guest | Guest agent plus signed-in interactive session and UI probe |
 | headless | machine | Generalized Windows guest | Guest agent and required tools |
 | headless | hypervisor | Windows OCI | Isolated container and command probe |
 | headless | process | Windows OCI | Compatible kernel and command probe, trusted workloads only |
@@ -56,21 +56,13 @@ Execution payloads carry an execution key, executable and argument array or an e
 
 ## Lifecycle
 
-### Guest bootstrap probe
-
-Build `wocker` and `guest` with Cargo on Windows. The operator registers Hyper-V socket service GUID `6efb30b7-54d3-4314-a7c5-94af852a6671` on the host using [Microsoft's integration service setup](https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/make-integration-service). This probe requires a Hyper-V host and a live Windows child.
-
-For one lease, the trusted provisioner places a private JSON bootstrap file on each endpoint with `environmentId`, `generation`, `child` (the Hyper-V VM GUID) and `credential` (a fresh 32-byte random token encoded as 64 hex characters). Restrict file access to the endpoint accounts and place the guest copy only in the specialized child. Run `wocker guest-probe <bootstrap-file>` on the host and `guest <bootstrap-file>` in the child. Each endpoint consumes its token file. A failed exchange after consumption requires a fresh provisioned token.
-
-The host checks the VM ID from the socket rather than relying on the message's child field. A guest tool report applies only while the connection is open. Desktop readiness stays unknown. A disconnect or deadline invalidates the tool report. The probe does not accept guest commands or expose token values in output.
-
 ### Local broker status
 
 The Windows service accepts a v1 JSON message with `version`, `project` and `operation` fields. The supported operation is `status`. The server derives the caller SID from the pipe client token and checks it against the project membership policy. The response includes a server-generated request ID, a code, service liveness and provider readiness. During recovery, authorized callers receive `STARTING` with liveness true and provider readiness false. Missing or out-of-project identities receive `FORBIDDEN`. Other operations return `UNSUPPORTED_OPERATION`. Status responses contain no provider handles.
 
-Run Wocker as an own-process Windows service named `Wocker` under LocalSystem using `wocker.exe broker-service <absolute-policy-path>`. The JSON policy file maps project names to arrays of Windows user SIDs. Place the service binary, policy and its sibling SQLite file in directories writable only by administrators and SYSTEM. Restart the service after policy changes. Use `wocker broker-status PROJECT` from an allowed user's session. The pipe rejects remote connections, caps messages at 4 KiB and limits each read to two seconds. The service writes request IDs and response codes to the Windows Application log.
+Run Titan as an own-process Windows service named `Titan` under LocalSystem using `titan.exe broker-service <absolute-policy-path>`. The JSON policy file maps project names to arrays of Windows user SIDs. Place the service binary, policy and its sibling SQLite file in directories writable only by administrators and SYSTEM. Restart the service after policy changes. Use `titan broker-status PROJECT` from an allowed user's session. The pipe rejects remote connections, caps messages at 4 KiB and limits each read to two seconds. The service writes request IDs and response codes to the Windows Application log.
 
-`wocker broker-request FILE` sends a v1 request to the same authenticated pipe. For `acquire`, supply a `reservation` with `attempt`, `key` and a `budget` with `cpu`, `memoryMiB` and `scratchMiB`. For `inspect`, supply a `target` with `environmentId` and `generation`. Identical replay within the same project and caller returns the stored handle. Changed inputs under that key return `IDEMPOTENCY_CONFLICT`. Expired or mismatched generations return `STALE_LEASE`. Inspection checks both project and owner before returning a handle.
+`titan broker-request FILE` sends a v1 request to the same authenticated pipe. For `acquire`, supply a `reservation` with `attempt`, `key` and a `budget` with `cpu`, `memoryMiB` and `scratchMiB`. For `inspect`, supply a `target` with `environmentId` and `generation`. Identical replay within the same project and caller returns the stored handle. Changed inputs under that key return `IDEMPOTENCY_CONFLICT`. Expired or mismatched generations return `STALE_LEASE`. Inspection checks both project and owner before returning a handle.
 
 The preview ledger reserves one logical slot for 900 seconds. An occupied slot returns retryable `CAPACITY_UNAVAILABLE`. Startup releases an expired reservation that has no provider intent. An uncertain or known provider resource retains its slot. The preview reports provider readiness as false until an adapter supports preparation.
 

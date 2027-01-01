@@ -1,6 +1,6 @@
-# Wocker project instructions
+# Titan project instructions
 
-Wocker is in the design phase. The planned service, CLI and guest tools use Rust and Cargo. The broker stores state in SQLite. The planned desktop uses Tauri, React, TypeScript and pnpm.
+Titan uses Rust and Cargo for the local broker and CLI. The sandbox launchers and service transport use Python. The broker stores state in SQLite. The planned desktop uses Tauri, React, TypeScript and pnpm.
 
 ## Working agreements
 

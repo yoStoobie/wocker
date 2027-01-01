@@ -1,0 +1,5 @@
+html { font: 24px sans-serif; color: white; }
+body { margin: 32px; }
+.v1 { background: blue; }
+.v2 { background: yellow; color: black; }
+.marked { background: lime; color: black; }

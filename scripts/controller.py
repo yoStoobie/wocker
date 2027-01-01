@@ -1,0 +1,422 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+import json
+import platform
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+import uuid
+
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+import build_tools
+import preflight
+import scratch
+import reliability
+
+active=("admitting","running","cleanup","cancelling")
+failures=(KeyError,TypeError,ValueError,OSError,sqlite3.Error,subprocess.SubprocessError)
+
+
+def now():
+    return time.time_ns()//1000000
+
+
+@contextmanager
+def ledger(host):
+    db=sqlite3.connect(host["controller"]["db"],timeout=10)
+    try:
+        db.row_factory=sqlite3.Row
+        db.execute("BEGIN IMMEDIATE")
+        version=db.execute("PRAGMA user_version").fetchone()[0]
+        if version==0:
+            script=Path(__file__).resolve().parents[1]/"migrations/controller/0001.sql"
+            for statement in script.read_text().split(";"):
+                if statement.strip():
+                    db.execute(statement)
+        elif version!=1:
+            raise ValueError()
+        yield db
+        db.commit()
+    finally:
+        db.close()
+
+
+def cases(digest):
+    return json.loads(digest) if digest.startswith("[") else [digest]
+
+
+def permitted(host,actor,owner,digest):
+    return (owner and host["actors"].get(actor)==owner and
+            now()<host.get("expires",{}).get(actor,2**63) and
+            all(item in host["allowed"].get(owner,[]) for item in cases(digest)))
+
+
+def candidates(host,needs):
+    for name,worker in host["controller"]["workers"].items():
+        profile=host["profiles"][worker["profile"]]
+        caps=set(worker["capabilities"])
+        if (profile["mode"]=="batch" and not profile.get("gpu") and
+            not caps.intersection({"gpu","desktop","linux","windows"}) and
+            set(needs)<=caps|{platform.system().lower()}):
+            yield name
+
+
+def broker(binary,config,row,op,timeout=60,**fields):
+    data=json.dumps(dict(op=op,key=row["lease"],**fields))
+    p=subprocess.run([binary,config,row["actor"]],input=data,text=True,capture_output=True,timeout=timeout)
+    reply=json.loads(p.stdout)
+    if p.returncode or "error" in reply:
+        raise ValueError()
+    return reply
+
+
+def view(row):
+    return dict(id=row["id"],state=row["state"],worker=row["worker"],
+                reason=row["reason"],metrics=json.loads(row["metrics"]))
+
+
+def build_job(config,actor,packet,run):
+    return request(None,config,actor,packet,run)
+
+
+def request(binary,config,actor,packet,run=None):
+    host=json.loads(Path(config).read_text())
+    if not host.get("controller"):
+        return {"error":"disabled"}
+    op,key=packet["op"],packet["key"]
+    owner=host["actors"].get(actor)
+    if not owner or now()>=host.get("expires",{}).get(actor,2**63):
+        return {"error":"denied"}
+    if not re.fullmatch("[a-zA-Z0-9_-]{1,96}",key):
+        return {"error":"invalid"}
+    if op=="work.build-preflight":
+        report,paths=build_tools.inspect(host.get("buildTools",{}),owner,packet)
+        if run and report.get("state")=="ready":
+            report["output"]=run(paths)
+        return report
+    if run:
+        return {"error":"invalid"}
+    with ledger(host) as db:
+        row=db.execute("SELECT * FROM jobs WHERE owner=? AND key=?",(owner,key)).fetchone()
+        if row and row["actor"]!=actor:
+            return {"error":"missing"}
+        if op in ("work.submit","work.preflight"):
+            if "digests" in packet:
+                items=packet["digests"]
+                if "digest" in packet or not isinstance(items,list) or not 2<=len(items)<=8:
+                    return {"error":"invalid"}
+                digest=json.dumps(items)
+            else:
+                digest=packet.get("digest")
+                items=[digest]
+            needs=packet.get("requires",[])
+            if (set(packet)-{"op","key","digest","digests","requires","checks","cases","scratchMiB"} or not isinstance(needs,list)
+                or any(not re.fullmatch("[a-z0-9_-]{1,48}",x) for x in needs)):
+                return {"error":"invalid"}
+            if (any(not isinstance(item,str) or not re.fullmatch("[a-f0-9]{64}",item) for item in items)
+                or not permitted(host,actor,owner,digest)):
+                return {"error":"denied"}
+            plan=preflight.plan(host,owner,items,packet)
+            if "error" in plan:
+                return plan
+            needs=sorted(set(needs))
+            spec=json.dumps(dict(plan,requires=needs) if plan["checks"] or "cases" in plan else needs)
+            eligible=list(candidates(host,needs))
+            if plan.get("scratchMiB") and eligible:
+                eligible=[w for w in eligible if scratch.fits(host,host["profiles"][host["controller"]["workers"][w]["profile"]],items,plan)]
+                if not eligible:
+                    return {"error":"scratch_insufficient"}
+            if op=="work.preflight":
+                if not eligible:
+                    return {"error":"unsupported","state":"incompatible"}
+                worker=host["controller"]["workers"][eligible[0]]
+                profile=host["profiles"][worker["profile"]]
+                builds=items+list(plan["checks"].values())
+                if "probe" in plan:
+                    builds.append(plan["probe"])
+                issue=preflight.verify(host,builds,profile)
+                return dict(state="blocked" if issue else "unverified",reason=issue or "requires_isolated_launch",
+                            os=platform.system().lower(),capabilities=worker["capabilities"],memoryMiB=profile["floor"],
+                            diskMiB=profile["disk"],scratchMiB=plan.get("scratchMiB",0),checks=list(plan["checks"]),inventory="cases" in plan)
+            if row:
+                if (row["digest"],row["needs"])!=(digest,spec):
+                    return {"error":"conflict"}
+                return view(row)
+            if not any(candidates(host,needs)):
+                return {"error":"unsupported"}
+            if db.execute("SELECT count(*) FROM jobs WHERE state='queued'").fetchone()[0]>=host["queue"]:
+                return {"error":"backpressure"}
+            ticket=db.execute("INSERT INTO jobs(owner,actor,key,lease,digest,needs,state,created) VALUES(?,?,?,?,?,?,'queued',?)",
+                (owner,actor,key,"internal-"+uuid.uuid4().hex,digest,spec,now())).lastrowid
+            return view(db.execute("SELECT * FROM jobs WHERE id=?",(ticket,)).fetchone())
+        if not row:
+            return {"error":"missing"}
+        if op=="work.status":
+            return view(row)
+        if op=="work.cancel":
+            if row["state"] in ("admitting","cancelling"):
+                db.execute("UPDATE jobs SET state='cancelling' WHERE id=?",(row["id"],))
+                return dict(view(row),state="cancelling")
+            if row["state"] not in ("queued","cancelled"):
+                return {"error":"too_late"}
+            if row["state"]=="queued":
+                elapsed=now()-row["created"]
+                db.execute("UPDATE jobs SET state='cancelled',metrics=? WHERE id=?",
+                           (json.dumps(dict(totalMs=elapsed,queueMs=elapsed)),row["id"]))
+            return view(db.execute("SELECT * FROM jobs WHERE id=?",(row["id"],)).fetchone())
+        if op!="work.result" or row["state"] not in ("succeeded","failed") or row["reason"] not in (None,"exit","incomplete","assertion","environment","scratch_quota","scratch_denied"):
+            return {"error":"unconfirmed"}
+    if not permitted(host,actor,owner,row["digest"]):
+        return {"error":"denied"}
+    if not preflight.authorized(host,row,cases(row["digest"])):
+        return {"error":"denied"}
+    exported=broker(binary,config,row,"export")
+    result=view(row)
+    if len(cases(row["digest"]))==1:
+        return dict(result,reply=exported["reply"])
+    count=result["metrics"]["completed"]
+    first=2+result["metrics"].get("probes",0)
+    with closing(sqlite3.connect(Path(host["db"]).resolve().as_uri()+"?mode=ro",uri=True)) as evidence:
+        records=evidence.execute(
+            "SELECT payload FROM evidence JOIN desktops USING(ticket) WHERE ticket=? AND owner=? AND key=? "
+            "AND state='released' AND sequence BETWEEN ? AND ? ORDER BY sequence",
+            (exported["ticket"],owner,row["lease"],first,first+count-1))
+        replies=[json.loads(record[0]) for record in records]
+    if len(replies)!=count or replies[-1]!=exported["reply"]:
+        return {"error":"unconfirmed"}
+    return dict(result,replies=replies)
+
+
+def update(host,row,state,metrics,reason=None):
+    metrics.update(progressAt=now(),heartbeatAt=now(),phase=state)
+    if state not in active:
+        metrics["totalMs"]=now()-row["created"]
+    with ledger(host) as db:
+        db.execute("UPDATE jobs SET state=?,metrics=?,reason=? WHERE id=?",
+                   (state,json.dumps(metrics),reason,row["id"]))
+
+
+def reconcile(host):
+    with ledger(host) as db:
+        rows=db.execute("SELECT * FROM jobs WHERE state='uncertain'").fetchall()
+    for row in rows:
+        try:
+            if not reliability.released(host,row):
+                continue
+        except failures:
+            continue
+        metrics=json.loads(row["metrics"])
+        state,reason="failed","interrupted"
+        if metrics.pop("exportVerified",False):
+            reason=metrics.pop("outcome",None)
+            state="failed" if reason else "succeeded"
+        metrics.update(reconciled=True,phase=state,totalMs=now()-row["created"])
+        with ledger(host) as db:
+            db.execute("UPDATE jobs SET state=?,reason=?,metrics=? WHERE id=? AND state='uncertain' AND lease=?",
+                       (state,reason,json.dumps(metrics),row["id"],row["lease"]))
+
+
+def claim(host):
+    with ledger(host) as db:
+        busy={v[0] for v in db.execute("SELECT worker FROM jobs WHERE state IN ('admitting','running','cleanup','cancelling','uncertain')")}
+        for row in db.execute("SELECT * FROM jobs WHERE state='queued' ORDER BY id"):
+            spec=preflight.spec(row)
+            eligible=list(candidates(host,spec["requires"]))
+            if "scratchMiB" in spec:
+                eligible=[w for w in eligible if scratch.fits(host,host["profiles"][host["controller"]["workers"][w]["profile"]],cases(row["digest"]),spec)]
+            allowed=permitted(host,row["actor"],row["owner"],row["digest"])
+            if not eligible or not allowed:
+                db.execute("UPDATE jobs SET state='failed',reason=?,metrics=? WHERE id=?",
+                           ("revoked" if not allowed else "unsupported",json.dumps(dict(totalMs=now()-row["created"])),row["id"]))
+                return False
+            worker=next((name for name in eligible if name not in busy),None)
+            if worker is None:
+                continue
+            metrics=json.dumps(dict(progressAt=now(),phase="admitting"))
+            db.execute("UPDATE jobs SET state='admitting',worker=?,metrics=? WHERE id=?",(worker,metrics,row["id"]))
+            return db.execute("SELECT * FROM jobs WHERE id=?",(row["id"],)).fetchone()
+
+
+def execute(binary,config,host,row,metrics,lease):
+    phase="preflight"
+    try:
+        start=now()
+        items=cases(row["digest"])
+        plan=preflight.spec(row)
+        profile=host["profiles"][host["controller"]["workers"][row["worker"]]["profile"]]
+        builds=items+list(plan["checks"].values())
+        if "probe" in plan:
+            builds.append(plan["probe"])
+        reason=preflight.verify(host,builds,profile)
+        reply=None
+        metrics.update(probes=0)
+        probes=[(digest,"") for digest in plan["checks"].values()]
+        if "cases" in plan:
+            probes.append((items[0],"inventory"))
+        for digest,target in probes:
+            if reason:
+                break
+            current=json.loads(Path(config).read_text())
+            if not preflight.authorized(current,row,items) or not permitted(current,row["actor"],row["owner"],digest):
+                reason="revoked"
+                break
+            lease=broker(binary,config,row,"run",sequence=lease["sequence"],digest=digest,target=target)
+            reply=lease["reply"]
+            metrics["probes"]+=1
+            update(host,row,"running",metrics)
+            if reply["exit"] or (target and not reply.get("verified")):
+                reason="inventory_failed" if target else "dependency_failed"
+        metrics.update(preflightMs=now()-start,ready=reason is None)
+        phase="execution"
+        start=now()
+        metrics.update(completed=0,processMs=0)
+        update(host,row,"running",metrics)
+        for digest in items:
+            if reason:
+                break
+            policy=json.loads(Path(config).read_text())
+            if not permitted(policy,row["actor"],row["owner"],row["digest"]) or not preflight.authorized(policy,row,items):
+                reason="revoked"
+                break
+            target=json.dumps(plan["cases"]) if "cases" in plan else ""
+            if "scratchMiB" in plan:
+                target=json.dumps(dict(cases=plan["cases"],scratchMiB=plan["scratchMiB"],probe=plan["probe"]))
+            lease=broker(binary,config,row,"run",sequence=lease["sequence"],digest=digest,target=target)
+            reply=lease["reply"]
+            if "scratchMiB" in plan:
+                metrics.update(scratchMiB=plan["scratchMiB"],scratchPeakBytes=reply.get("scratchPeakBytes",0),
+                               scratchProbeMs=reply.get("scratchProbeMs",0))
+                if not reply.get("scratchReady"):
+                    metrics["ready"]=False
+                    reason="scratch_preflight"
+                    break
+            metrics["completed"]+=1
+            metrics["processMs"]+=reply["elapsedMs"]
+            update(host,row,"running",metrics)
+            if "peakRssKiB" in reply:
+                metrics["peakRssKiB"]=max(metrics.get("peakRssKiB",0),reply["peakRssKiB"])
+            if "cpuMs" in reply:
+                metrics["cpuMs"]=metrics.get("cpuMs",0)+reply["cpuMs"]
+            if target and not reply.get("verified"):
+                reason=reply.get("failure","incomplete")
+                break
+            if reply["exit"]!=0:
+                reason="exit"
+                break
+        metrics["executionMs"]=now()-start
+        phase="cleanup"
+        update(host,row,phase,metrics)
+        start=now()
+        if reply is not None and broker(binary,config,row,"export")["reply"]!=reply:
+            raise ValueError()
+        if reply is not None:
+            metrics.update(exportVerified=True,outcome=reason)
+            update(host,row,phase,metrics)
+        if broker(binary,config,row,"release" if reply is not None else "cancel")["state"]!="released":
+            raise ValueError()
+        metrics["cleanupMs"]=now()-start
+        metrics.pop("exportVerified",None)
+        metrics.pop("outcome",None)
+        update(host,row,"failed" if reason else "succeeded",metrics,reason)
+    except failures:
+        update(host,row,"uncertain",metrics,phase)
+
+
+def admit(binary,config,host,row):
+    start=now()
+    metrics=dict(queueMs=start-row["created"])
+    try:
+        profile=host["controller"]["workers"][row["worker"]]["profile"]
+        limit=reliability.Deadline(120,900)
+        lease=broker(binary,config,row,"acquire",profile=profile)
+        while True:
+            current=json.loads(Path(config).read_text())
+            allowed=(current.get("controller")==host["controller"] and
+                     permitted(current,row["actor"],row["owner"],row["digest"]))
+            waiting=lease["state"]=="queued"
+            ahead=reliability.ahead(host,lease["ticket"]) if waiting else None
+            marker=(lease["state"],lease["sequence"],ahead)
+            changed=marker!=limit.last
+            stalled=not limit.observe(marker)
+            with ledger(host) as db:
+                cancelled=db.execute("SELECT state FROM jobs WHERE id=?",(row["id"],)).fetchone()[0]=="cancelling"
+                if waiting and (changed or now()-metrics["heartbeatAt"]>=2000):
+                    metrics.update(heartbeatAt=now(),phase="waiting")
+                    if changed:
+                        metrics["progressAt"]=now()
+                    db.execute("UPDATE jobs SET metrics=? WHERE id=?",(json.dumps(metrics),row["id"]))
+                if allowed and not cancelled and not stalled and lease["state"]=="ready" and lease["sequence"]==1:
+                    metrics.update(setupMs=now()-start,reservedMiB=lease["chargeMiB"],brokerQueueMs=lease["queueMs"],progressAt=now(),heartbeatAt=now(),phase="running")
+                    db.execute("UPDATE jobs SET state='running',metrics=? WHERE id=?",(json.dumps(metrics),row["id"]))
+                    break
+            if cancelled or not allowed or stalled:
+                if broker(binary,config,row,"cancel")["state"]!="released":
+                    raise ValueError()
+                if stalled and allowed and not cancelled:
+                    update(host,row,"failed",metrics,"admission_stalled")
+                else:
+                    update(host,row,"cancelled",metrics,"cancel" if cancelled else "revoked")
+                return
+            if lease["state"]!="queued":
+                raise ValueError()
+            time.sleep(min(.2,limit.remaining()))
+            remaining=limit.hard-time.monotonic()
+            if limit.remaining() and remaining>1:
+                lease=broker(binary,config,row,"poll",timeout=min(60,remaining))
+            elif remaining>0:
+                time.sleep(limit.remaining())
+        execute(binary,config,host,row,metrics,lease)
+    except failures:
+        update(host,row,"uncertain",metrics,"admission")
+
+
+def pump(binary,config,mode="--serve"):
+    if mode=="--health":
+        host=json.loads(Path(config).read_text())
+        with closing(sqlite3.connect(Path(host["controller"]["db"]).resolve().as_uri()+"?mode=ro",uri=True)) as db:
+            print(json.dumps(reliability.health(host,db,now())))
+        return
+    if mode not in ("--serve","--drain"):
+        raise ValueError()
+    host=json.loads(Path(config).read_text())
+    path=host["controller"]["db"]
+    lock=sqlite3.connect(path+".lock",timeout=0)
+    try:
+        lock.execute("BEGIN EXCLUSIVE")
+        with ledger(host) as db:
+            db.execute("UPDATE jobs SET state='uncertain',reason='interrupted' WHERE state IN ('admitting','running','cleanup','cancelling')")
+        futures=[]
+        tick=0
+        with ThreadPoolExecutor(max_workers=host["slots"]) as pool:
+            while True:
+                for f in list(futures):
+                    if f.done():
+                        f.result()
+                        futures.remove(f)
+                policy=json.loads(Path(config).read_text())
+                if policy.get("controller",{}).get("db")!=path:
+                    return
+                if time.monotonic()>=tick:
+                    reliability.heartbeat(policy).touch()
+                    reconcile(policy)
+                    tick=time.monotonic()+2
+                row=claim(policy) if len(futures)<host["slots"] else None
+                if row is False:
+                    continue
+                if row:
+                    futures.append(pool.submit(admit,binary,config,policy,row))
+                elif not futures and mode=="--drain":
+                    return
+                else:
+                    time.sleep(.1)
+    finally:
+        if lock.in_transaction:
+            reliability.heartbeat(host).unlink(missing_ok=True)
+        lock.close()
+
+
+if __name__=="__main__":
+    pump(*sys.argv[1:])
