@@ -4,6 +4,8 @@ Pending maintainer review.
 
 A client submits a stable, owner-scoped key, an approved digest or ordered batch and capability requirements over the existing private service. The [controller contract](../api/controller-v1.md) applies equally to standalone tools and connected services. Keep machine placement and remote credentials outside the controller. Use local, profile-bound execution slots behind a FIFO. The broker remains the only lease and workload authority. Run fixed, digest-pinned tool probes on the build worker before invoking its trusted build function. Keep the executable search path private to prevent an undeclared plugin from satisfying a requirement.
 
+Keep worker-specific pins local to each executor. Recheck the queue head against current policy before charging a lease. A synchronous build reserves a worker with a durable claim. Its private output stays with the caller. An interrupted build blocks reuse until reconciliation.
+
 Keep a separate private queue ledger and a single dispatcher lock. Persist the dispatch claim before contacting the broker. A crash can leave the effect unknown. Hold the worker and require reconciliation in this case. A known unsuccessful program exit is a completed invocation. The caller can retrieve its result.
 
 Use one lease only for an explicit submission from one actor. Never merge queued requests. Store the ordered digest list as JSON in the existing text field while preserving legacy single digests. Drain before a downgrade. After broker export, read the bounded sequence range from the released ticket using a read-only connection scoped to its owner and lease. Match the final payload with the broker receipt. A missing result remains unconfirmed.

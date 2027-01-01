@@ -54,6 +54,9 @@ def plan(host,owner,items,packet):
     if "error" in spec:
         return spec
     spec["checks"]=probes
+    for key in ("tools","memoryMiB","diskMiB"):
+        if key in packet:
+            spec[key]=dict(sorted(packet[key].items())) if key=="tools" else packet[key]
     if any(d in suites for d in items) or "cases" in packet:
         names=suites.get(items[0])
         indices=packet.get("cases")
