@@ -4,7 +4,7 @@ Use the existing scheduler with its normal idle shutdown policy as the control. 
 
 ## Baseline status
 
-A seven-day Windows demand sample ending 29 December 2026 includes a policy transition. Only part of the window has power observations. It supports workload analysis. It cannot establish a week of idle time under the new policy. Refresh after seven complete days of stable policy and again before rollout. The [pilot gates](plans/2026-12-29-wocker.md) still apply.
+A seven-day Windows demand sample ending 29 December 2026 includes a policy transition. Only part of the window has power observations. It supports workload analysis. It cannot establish a week of idle time under the new policy. Refresh after seven complete days of stable policy and again before rollout. The [pilot gates](plans/2026-12-29-titan.md) still apply.
 
 ## Reproduce the comparison
 

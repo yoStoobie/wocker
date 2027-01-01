@@ -1,0 +1,20 @@
+[package]
+name = "titan-window"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[features]
+second = []
+
+[dependencies]
+tauri = { version = "=2.13.1", default-features = false, features = ["wry", "custom-protocol", "x11"] }
+
+[build-dependencies]
+tauri-build = "=2.8.1"
+
+[profile.dev]
+debug = 0
+incremental = false

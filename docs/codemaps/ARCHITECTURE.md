@@ -1,38 +1,9 @@
-# Intended architecture
+# Titan architecture
 
-The [CLI](../../src/main.rs) calls the [host probe](../../src/provider.rs) directly for read-only diagnostics. The [Windows broker](../../src/broker/windows.rs) handles status and reservations over a local named pipe and stores leases through the [SQLite ledger](../../src/ledger.rs). Runtime adapters and the other connections below are planned.
+The [standalone service](../../scripts/service.py), [Home projection](../../scripts/home.py) and [worker](../../scripts/desktop_worker.py) use the [local broker](../../src/bin/desktop/main.rs). The [admission transaction](../../src/bin/desktop/admission.rs) binds each attempt to a stable project and principal, charges quotas and persists intent before calling the [driver](../../src/bin/desktop/driver.rs). The [ledger](../../migrations/desktop/0001.sql) and [workspace index](../../migrations/desktop/0002.sql) preserve evidence and ownership between runs.
 
-For `plan`, the CLI reads a request and an operator catalog. The [resolver](../../src/plan.rs) receives only those inputs, an immutable probe snapshot and the current time. It has no provider handle or access to a reservation ledger.
+The [local controller](../../scripts/controller.py) accepts opt-in submissions through the service or Home. The [build worker gate](../../scripts/build_tools.py) verifies pinned tools before local compilation. Its [private ledger](../../migrations/controller/0001.sql) holds request identity, FIFO claims, execution state and counters. Each eligible logical worker obtains a lease from the same Rust broker. Ordered batches reuse the lease and read per-sequence results from released broker evidence after authorization. The [preflight module](../../scripts/preflight.py) checks approved inputs, constructs restricted libtest selections and verifies results. [ADR 005](../adr/005-workload-controller.md) covers interruption and ownership.
 
-The broker's [startup recovery](../../src/ledger/recovery.rs) observes unfinished preparation intents before enabling admission. The same module records ordered lease events and returns a current snapshot when a cursor has no matching event.
+The [runtime](../../scripts/local.py) stages an approved digest and dispatches to [Linux](../../scripts/native_linux.py) or [Windows](../../scripts/native_windows.py). The [scratch supervisor](../../scripts/scratch.py) serves the [Rust client](../../sdk/scratch.rs) through private pipes, resolves both rename paths inside the lease and checks real operations from the [probe](../../sdk/probe.rs). The [Linux display supervisor](../../scripts/private_display.py) requires a delegated cgroup and starts a [private graphical session](../../scripts/interactive.py). The [sweeper](../../scripts/desktop_sweep.py) handles queue and expiry. The [security model](../security.md) defines the limitations.
 
-The [guest bootstrap probe](../../src/guest/windows.rs) verifies the socket peer VM and lease generation before accepting a guest tool report. The [guest executable](../../src/bin/guest.rs) connects to its parent over Hyper-V sockets. The interactive session helper remains a separate component.
-
-```mermaid
-flowchart TD
-  UI[Desktop client] --> B[Local Windows broker]
-  C[CLI] --> B
-  Q[Existing scheduler] --> W[Enrolled worker]
-  W --> B
-  B --> L[(Leases and image metadata)]
-  B --> P[Provider interface]
-  P --> H[Hyper-V guest]
-  P --> T[Windows container]
-  H --> G[Guest agent and session helper]
-  G --> E[Evidence spool]
-  T --> E
-  E --> W
-```
-
-A developer can launch a persistent workspace through the same broker that creates disposable QA environments. Use a local authenticated connection. Only the worker communicates with its CI controller. A local caller receives results through the broker.
-
-| Resource | Owner | Lifetime |
-| --- | --- | --- |
-| Queue, retry policy, worker identity, physical host limits | Existing scheduler | Fleet |
-| Profile, approved image digests, network policy | Operator | Versioned |
-| Capacity reservation, generation, operation journal | Broker | Attempt plus reconciliation |
-| VM, virtual switch port, scratch disk or writable container layer | Provider | Lease |
-| Named data volume | Project | Until explicit removal |
-| Bounded result bundle | Broker and worker | Until acknowledged and retention expires |
-
-See the [decision](../adr/001-runtime-providers.md), [contract](../api/environment-v1.md) and [build sequence](../plans/2026-12-29-wocker.md).
+The separate [preview CLI](../../src/main.rs), [Windows pipe](../../src/broker/windows.rs) and [preview ledger](../../src/ledger.rs) retain compatibility only. They do not launch workloads. See [the local service contract](../api/worker-v1.md).

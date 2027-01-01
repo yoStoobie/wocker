@@ -1,0 +1,34 @@
+{
+  "node": "local",
+  "db": "/private/ledger.sqlite",
+  "runtime": "/opt/titan/scripts/local.py",
+  "root": "/private/sandboxes",
+  "store": "/private/builds",
+  "slots": 2,
+  "cpu": 2,
+  "ram": 1024,
+  "disk": 256,
+  "owner_disk": 128,
+  "queue": 32,
+  "ttl": 900,
+  "grace": 30,
+  "actors": {
+    "primary": "project1/bot1",
+    "operator": "project1/bot1",
+    "second": "project1/bot2"
+  },
+  "allowed": {
+    "project1/bot1": [],
+    "project1/bot2": []
+  },
+  "profiles": {
+    "local": {
+      "mode": "batch",
+      "gpu": false,
+      "cpu": 1,
+      "floor": 256,
+      "ram": 512,
+      "disk": 64
+    }
+  }
+}

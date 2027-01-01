@@ -6,13 +6,13 @@ $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Run this check as an administrator on a disposable Windows host.'
 }
-if (Get-Service -Name Wocker -ErrorAction SilentlyContinue) {
-    throw 'The host already has a Wocker service.'
+if (Get-Service -Name Titan,Wocker -ErrorAction SilentlyContinue) {
+    throw 'The host already has a Titan or legacy Wocker service.'
 }
 $source = Get-Item -LiteralPath $Binary
-if ($source.PSIsContainer -or $source.Extension -ne '.exe') { throw 'Expected the built Wocker executable.' }
-$root = Join-Path $env:ProgramFiles "Wocker-smoke-$([guid]::NewGuid())"
-$exe = Join-Path $root 'wocker.exe'
+if ($source.PSIsContainer -or $source.Extension -ne '.exe') { throw 'Expected the built Titan executable.' }
+$root = Join-Path $env:ProgramFiles "Titan-smoke-$([guid]::NewGuid())"
+$exe = Join-Path $root 'titan.exe'
 $policy = Join-Path $root 'projects.json'
 $requestFile = Join-Path $root 'request.json'
 $created = $false
@@ -21,9 +21,9 @@ try {
     Copy-Item -LiteralPath $source.FullName -Destination $exe
     @{ allowed = @($identity.User.Value) } | ConvertTo-Json | Set-Content -LiteralPath $policy -Encoding Ascii
     $command = '"{0}" broker-service "{1}"' -f $exe, $policy
-    New-Service -Name Wocker -BinaryPathName $command -StartupType Manual | Out-Null
+    New-Service -Name Titan -BinaryPathName $command -StartupType Manual | Out-Null
     $created = $true
-    Start-Service -Name Wocker
+    Start-Service -Name Titan
 
     foreach ($item in @(@('allowed', 'OK', 0), @('another-project', 'FORBIDDEN', 1))) {
         $response = & $exe broker-status $item[0] | ConvertFrom-Json
@@ -61,7 +61,7 @@ try {
     }
     Write-Output 'PASS reservation, replay and capacity refusal'
 
-    Restart-Service -Name Wocker
+    Restart-Service -Name Titan
     $request.reservation.key = 'smoke-1'
     $request | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $requestFile -Encoding Ascii
     $recovered = & $exe broker-request $requestFile | ConvertFrom-Json
@@ -87,14 +87,14 @@ try {
 }
 finally {
     if ($created) {
-        Stop-Service -Name Wocker -ErrorAction SilentlyContinue
-        & "$env:SystemRoot/System32/sc.exe" delete Wocker | Out-Null
+        Stop-Service -Name Titan -ErrorAction SilentlyContinue
+        & "$env:SystemRoot/System32/sc.exe" delete Titan | Out-Null
         if ($LASTEXITCODE) { throw 'Could not remove the smoke service.' }
         $deadline = [datetime]::UtcNow.AddSeconds(10)
-        while ((Get-Service -Name Wocker -ErrorAction SilentlyContinue) -and [datetime]::UtcNow -lt $deadline) {
+        while ((Get-Service -Name Titan -ErrorAction SilentlyContinue) -and [datetime]::UtcNow -lt $deadline) {
             Start-Sleep -Milliseconds 100
         }
-        if (Get-Service -Name Wocker -ErrorAction SilentlyContinue) { throw 'Smoke service deletion is pending.' }
+        if (Get-Service -Name Titan -ErrorAction SilentlyContinue) { throw 'Smoke service deletion is pending.' }
     }
     foreach ($file in @($exe, $policy, $requestFile, (Join-Path $root 'projects.sqlite'))) {
         if (Test-Path -LiteralPath $file -PathType Leaf) { Remove-Item -LiteralPath $file }

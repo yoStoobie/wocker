@@ -7,8 +7,6 @@ struct Facts {
     build: Option<u32>,
     memory_mi_b: Option<u64>,
     scratch_mi_b: Option<u64>,
-    hyper_v_running: Option<bool>,
-    containerd_running: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -30,8 +28,6 @@ pub struct Report {
     pub architecture: &'static str,
     pub resources: Resources,
     pub build: Option<u32>,
-    hyper_v_running: Option<bool>,
-    containerd_running: Option<bool>,
     pub supported_modes: Vec<&'static str>,
     reasons: Vec<&'static str>,
 }
@@ -44,17 +40,10 @@ fn observe() -> Option<Facts> {
         $ErrorActionPreference = 'Stop'
         $os = Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 5
         $drive = Get-PSDrive -Name $os.SystemDrive.TrimEnd(':')
-        function Read-ServiceState($name) {
-            $service = Get-Service -Name $name -ErrorAction SilentlyContinue
-            if ($service) { return $service.Status -eq 'Running' }
-            return $null
-        }
         @{
             build = [int]$os.BuildNumber
             memoryMiB = [long][math]::Floor($os.FreePhysicalMemory / 1024)
             scratchMiB = [long][math]::Floor($drive.Free / 1MB)
-            hyperVRunning = Read-ServiceState 'vmms'
-            containerdRunning = Read-ServiceState 'containerd'
         } | ConvertTo-Json -Compress
     "#;
     let result = std::process::Command::new(shell)
@@ -98,22 +87,13 @@ fn report(
     let health = if facts.is_some() && observed_at != 0 && cpu.is_some() {
         "unqualified"
     } else {
-        reasons.push("Check the Windows host, clock, CPU access and read access to CIM and the system drive.");
+        reasons.push("Check local resource observations, clock and CPU access.");
         "unknown"
     };
     let facts = facts.unwrap_or_default();
-    reasons.push(if facts.hyper_v_running == Some(true) {
-        "Verify Hyper-V placement, licensing and interactive guest readiness."
-    } else {
-        "Check Hyper-V support and VM management service access."
-    });
-    reasons.push(if facts.containerd_running == Some(true) {
-        "Verify runtime isolation, image compatibility and workload trust."
-    } else {
-        "Check the container runtime and compatible Windows images."
-    });
+    reasons.push("Local sandbox eligibility requires a successful restricted launch.");
     Report {
-        provider: "windows-host",
+        provider: "local-host",
         provider_version: env!("CARGO_PKG_VERSION"),
         api_version: 1,
         observed_at,
@@ -125,8 +105,6 @@ fn report(
             scratch_mi_b: facts.scratch_mi_b,
         },
         build: facts.build,
-        hyper_v_running: facts.hyper_v_running,
-        containerd_running: facts.containerd_running,
         supported_modes: Vec::new(),
         reasons,
     }
@@ -139,7 +117,6 @@ pub fn test_host() -> Report {
             build: Some(20348),
             memory_mi_b: Some(8192),
             scratch_mi_b: Some(32768),
-            ..Facts::default()
         }),
         100,
         Some(4),
@@ -156,13 +133,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn observed_services_do_not_grant_placement() {
+    fn observed_resources_do_not_grant_placement() {
         let facts = Facts {
             build: Some(26100),
             memory_mi_b: Some(8192),
             scratch_mi_b: Some(32768),
-            hyper_v_running: Some(true),
-            containerd_running: Some(false),
         };
         let report = report(Some(facts), 1798502400, Some(4), "x86_64");
         let expected: serde_json::Value =
@@ -171,14 +146,10 @@ mod tests {
     }
 
     #[test]
-    fn missing_service_preserves_other_observations() {
-        let facts: Facts = serde_json::from_str(
-            r#"{"build":26100,"hyperVRunning":true,"containerdRunning":null}"#,
-        )
-        .unwrap();
+    fn missing_memory_preserves_build() {
+        let facts: Facts = serde_json::from_str(r#"{"build":26100}"#).unwrap();
         assert_eq!(facts.build, Some(26100));
-        assert_eq!(facts.hyper_v_running, Some(true));
-        assert_eq!(facts.containerd_running, None);
+        assert_eq!(facts.memory_mi_b, None);
     }
 
     #[test]

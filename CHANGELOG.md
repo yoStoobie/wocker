@@ -2,9 +2,28 @@
 
 ## Unreleased
 
+### Changed
+
+- Added owner-scoped build preflight for pinned Cargo, Rust, the host standard library and cargo-deny.
+
+- Added same-lease atomic rename and file replacement to the Rust scratch client, supervisor and readiness probe.
+
+- Renamed Wocker to Titan. Use `titan` and `titan-desktop`. See [upgrade instructions](docs/adr/003-titan.md) before changing the Windows service.
+
 ### Added
 
-- Added a lease-bound guest bootstrap probe over host-only Hyper-V sockets.
+- Provide quota-enforced temporary files for approved Rust suites, verify file operations before running tests and distinguish setup, test and coverage failures.
+
+- Inspect worker requirements, run approved dependency probes and verify up to 100 selected Rust tests from one registered binary.
+
+- Run up to eight approved programs in order under one local lease and retrieve per-case results. Linux x86-64 supports bounded glibc test threads.
+
+- Added a two-version Tauri fixture and Linux rendered-frame pressure test.
+- Added the opt-in workload controller, private metrics and an explicit worker route for internal clients.
+
+- Added local Linux and Windows restricted batch execution, a private service interface, scheduler adapter, workspace persistence, security regressions and pressure fixtures. Experimental Linux graphical support includes private X displays, explicit focus for single-window applications and a GDK screen capture option.
+
+- Retained the historical bootstrap framing tests after retiring the remote guest executable.
 
 - Added broker conformance checks for authorization, retries, startup recovery and provider write counts.
 

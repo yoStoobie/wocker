@@ -2,9 +2,9 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
-use wocker::broker::{Runtime, dispatch};
-use wocker::ledger::recovery::{Identity, Observation, PreparationProvider, UnconfiguredProvider};
-use wocker::ledger::{Budget, Ledger, Refusal, Reservation};
+use titan::broker::{Runtime, dispatch};
+use titan::ledger::recovery::{Identity, Observation, PreparationProvider, UnconfiguredProvider};
+use titan::ledger::{Budget, Ledger, Refusal, Reservation};
 
 struct Database(PathBuf);
 
@@ -12,7 +12,7 @@ impl Database {
     fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "wocker-ledger-{}-{}",
+            "titan-ledger-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -255,20 +255,20 @@ fn authorization_and_capability_precede_every_provider_write() {
 
 #[derive(Default)]
 struct InterruptedProvider {
-    owner: Option<wocker::ledger::recovery::Identity>,
+    owner: Option<titan::ledger::recovery::Identity>,
     mutations: usize,
     crash_after_write: bool,
 }
 
-impl wocker::ledger::recovery::PreparationProvider for InterruptedProvider {
+impl titan::ledger::recovery::PreparationProvider for InterruptedProvider {
     fn supports_preparation(&self) -> bool {
         true
     }
 
     fn prepare(
         &mut self,
-        id: wocker::ledger::recovery::Identity,
-    ) -> wocker::ledger::recovery::Observation {
+        id: titan::ledger::recovery::Identity,
+    ) -> titan::ledger::recovery::Observation {
         if self.crash_after_write {
             self.owner = Some(id);
             self.mutations += 1;
@@ -278,13 +278,13 @@ impl wocker::ledger::recovery::PreparationProvider for InterruptedProvider {
 
     fn observe(
         &mut self,
-        _: wocker::ledger::recovery::Identity,
-    ) -> wocker::ledger::recovery::Observation {
+        _: titan::ledger::recovery::Identity,
+    ) -> titan::ledger::recovery::Observation {
         match self.owner {
             Some(owner) => {
-                wocker::ledger::recovery::Observation::Owned(owner, "private-provider-id".into())
+                titan::ledger::recovery::Observation::Owned(owner, "private-provider-id".into())
             }
-            None => wocker::ledger::recovery::Observation::Absent,
+            None => titan::ledger::recovery::Observation::Absent,
         }
     }
 }
@@ -375,7 +375,7 @@ fn restart_preserves_an_unknown_generation_and_releases_only_empty_reservations(
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _ = ledger.prepare("build", "owner", id, 903, &mut provider);
     }));
-    provider.owner = Some(wocker::ledger::recovery::Identity {
+    provider.owner = Some(titan::ledger::recovery::Identity {
         id: lease.environment_id,
         generation: lease.generation + 1,
     });

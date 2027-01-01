@@ -1,11 +1,6 @@
-#![cfg(any(windows, test))]
-
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{self, Read, Write};
 use subtle::ConstantTimeEq;
-
-#[cfg(windows)]
-pub mod windows;
 
 const MAX_FRAME: usize = 2048;
 

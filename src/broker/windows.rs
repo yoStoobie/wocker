@@ -20,8 +20,8 @@ use windows_sys::Win32::System::Services::*;
 use windows_sys::Win32::System::Threading::*;
 
 type Projects = HashMap<String, HashSet<String>>;
-const PIPE: &str = r"\\.\pipe\Wocker.v1";
-const SERVICE: &str = "Wocker";
+const PIPE: &str = r"\\.\pipe\Titan.v1";
+const SERVICE: &str = "Titan";
 const FRAME: usize = 4096;
 const CLIENT_RIGHTS: u32 = FILE_GENERIC_READ | FILE_WRITE_DATA;
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -462,7 +462,7 @@ mod tests {
 
     #[test]
     fn pipe_acl_refuses_a_caller_with_no_membership() {
-        let name = format!(r"\\.\pipe\Wocker.denied.{}", std::process::id());
+        let name = format!(r"\\.\pipe\Titan.denied.{}", std::process::id());
         let _pipe = create_pipe(&name, &Projects::new()).unwrap();
         let error = connect(&name).err().expect("unlisted client connected");
         assert_eq!(error.raw_os_error(), Some(ERROR_ACCESS_DENIED as i32));
@@ -474,7 +474,7 @@ mod tests {
         check(unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }).unwrap();
         let sid = token_sid(Handle(token)).unwrap();
         let projects = Projects::from([("allowed".into(), HashSet::from([sid]))]);
-        let name = format!(r"\\.\pipe\Wocker.test.{}", std::process::id());
+        let name = format!(r"\\.\pipe\Titan.test.{}", std::process::id());
         let stop = AtomicBool::new(false);
         let ready = AtomicBool::new(false);
         std::thread::scope(|scope| {

@@ -1,0 +1,143 @@
+# Local workload controller
+
+## Scope and trust
+
+Use the [service](../../scripts/service.py) over a private, authenticated launcher pipe. Its actor is fixed by the launcher. For a Home connection use the [existing envelope](worker-v1.md) and let Home set the actor, project and stable principal from its authenticated context. Never expose either command line or a raw pipe to untrusted callers. The service has no public listener or self-asserted sign-in.
+
+The [controller](../../scripts/controller.py) schedules digest-pinned native workloads on this machine. Agents, QA and other internal services can use the same operations. A worker is one logical executor with a trusted profile and capability list. An upstream scheduler retains placement across machines. The Rust broker owns final authorization, execution leases, charges, evidence and teardown. Interactive workspace control stays on the [lease interface](worker-v1.md).
+
+## Build worker admission
+
+Before building reviewed source, configure an owner minimum set of exact versions and operator-approved SHA-256 pins on the worker. Keep the installation and SDK tree immutable and privately administered. Use real absolute paths to native executables, including the .exe suffix on Windows. Do not pin proxies, installers or scripts. The example pins are placeholders.
+
+```json
+{
+  "buildTools": {
+    "owners": {"project1/bot1":{"cargo":"1.90.0","rustc":"1.90.0","rust-std":"1.90.0"}},
+    "pins": {
+      "cargo":{"path":"/opt/reviewed/bin/cargo","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+      "rustc":{"path":"/opt/reviewed/bin/rustc","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+      "cargo-deny":{"path":"/opt/reviewed/bin/cargo-deny","sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}
+    }
+  }
+}
+```
+
+An authenticated caller can inspect readiness with this frame. Declare the union of requirements across all planned stages, including final checks. Add mandatory tools to the owner policy so callers cannot omit them.
+
+```json
+{"op":"work.build-preflight","key":"verify1","tools":{"cargo":"1.90.0","rustc":"1.90.0","rust-std":"1.90.0","cargo-deny":"0.18.0"}}
+```
+
+For execution, the trusted worker calls `controller.build_job(config, actor, packet, run)` locally before any build or test. Supply the same frame and a fixed worker-owned function. The function receives verified executable paths only after every check passes. Use those absolute paths, set RUSTC when invoking Cargo and invoke the approved plugin directly with its expected subcommand argument. The pipe can never supply a function, command, environment or path. The returned output belongs to the local caller. Keep build scheduling, deduplication and retries with the upstream worker. A readiness query does not reserve a worker. Previously compiled digest submissions continue to use restricted runtime preflight.
+
+The [build probes](../../scripts/build_tools.py) use an empty working directory, isolated home, offline Cargo and a private search path. Rust and Cargo must report exact stable versions. The host Rust SDK check queries the compiler's target library directory and checks its standard library archive. It does not validate cross targets or linking. Cargo resolves `cargo deny --version` with only a verified plugin copy eligible on the search path. A missing pin cannot fall through to a worker installation.
+
+A blocked report carries scope build_worker, reason build_environment, required versions and per-tool status. For missing, provision an approved pin. For incompatible, reconcile the required and actual version. For unverified, check identities or prerequisites. For broken, inspect the reviewed executable and its runtime dependencies on the worker. Invalid declarations and unauthorized actors fail before probing. Raw output and host paths stay private. Treat this as setup evidence only. The restricted child gets no compiler access.
+
+## Opt in
+
+Start with a private copy of [the example](../../examples/local.json). Configure real absolute paths, worker budgets and a service-owned directory. Put a reviewed standalone executable under store with its lowercase SHA-256 as filename. Add the digest to the intended owner's allowed list. Add this field to the policy only on the opted-in node.
+
+```json
+{
+  "controller": {
+    "db": "/private/jobs.sqlite",
+    "workers": {
+      "native-a": { "profile": "local", "capabilities": ["cpu"] },
+      "native-b": { "profile": "local", "capabilities": ["cpu"] }
+    }
+  }
+}
+```
+
+Use a separate database from the broker. Protect the ledger, its lock file, SQLite side files and results under the service account. The first open applies [the controller schema](../../migrations/controller/0001.sql). Keep one dispatcher per database. Use Python 3.11 or newer.
+
+```sh
+python3 -I scripts/controller.py /opt/titan/titan-desktop /private/policy.json --serve
+```
+
+Open the private client pipe from the trusted launcher. Use --home in place of primary only for the authenticated Home process.
+
+```sh
+python3 -I scripts/service.py /opt/titan/titan-desktop /private/policy.json primary
+```
+
+Send one object per line. Replace the example digest with the allowlisted digest. An example request and two reads follow.
+
+```jsonl
+{"op":"work.submit","key":"example-01","requires":["cpu"],"digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+{"op":"work.status","key":"example-01"}
+{"op":"work.result","key":"example-01"}
+```
+
+The service scopes each key to the project and principal, and checks the submitting actor on reads and cancellation. Repeating the original request returns the same record. A new digest or requirements under that key returns conflict. A different actor cannot take over the record. Authorization is checked before dispatch and results export. Status reports state, worker, reason and timing. Result returns the protected broker reply including exit and bounded text, only after a confirmed run and cleanup.
+
+Worker selection follows configuration order among free, eligible workers. Requirements are conjunctive. The operating system capability (linux or windows) is derived locally. Do not declare these reserved tags, gpu or desktop on a batch worker. The queue is FIFO and bounded by the host queue setting. A busy eligible worker keeps its place at the head. The broker can independently delay admission. Unsupported capabilities fail closed.
+
+## Check setup before running
+
+For approved Rust suites that need temporary files, declare scratchMiB and follow the [scratch protocol](scratch.md). A successful inventory check alone does not establish writable storage.
+
+Declare required OS and operator-defined features in requires. Use checks for up to four named probes, for example an approved executable that imports the required library, checks its ABI and returns zero only on a match. Probes must be side-effect free, noninteractive, immutable and reviewed. Never pass arbitrary commands, packages, credentials, library paths or environment values. Titan installs nothing.
+
+The operator maps each check to its executable SHA-256 in the private policy. Authorize both digests for the same owner. Each probe runs with the selected profile, launcher, lease, isolation and resource limits in its own process. A successful probe covers only its documented assertions. To verify a Rust libtest binary itself, register its complete ordered catalog under suites. These optional top-level policy fields illustrate a dependency check and two tests.
+
+```json
+{
+  "checks": {"decoder_v2": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+  "suites": {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": ["tests::first", "tests::second"]}
+}
+```
+
+Send these packets over the same authenticated service. Omit cases for ordinary programs. For a registered suite, select unique zero-based catalog positions. Keep the same inputs for both calls.
+
+```jsonl
+{"op":"work.preflight","key":"pair","requires":["cpu","linux"],"checks":["decoder_v2"],"digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","cases":[0,1]}
+{"op":"work.submit","key":"pair","requires":["cpu","linux"],"checks":["decoder_v2"],"digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","cases":[0,1]}
+{"op":"work.status","key":"pair"}
+{"op":"work.result","key":"pair"}
+```
+
+The first request inspects the first eligible profile and hashes the approved inputs. It reserves no capacity and launches nothing. Its capabilities describe configured tags and its OS comes from the machine. An unverified response means the isolated checks are still pending. Submission repeats integrity checks on the selected worker, runs all declared probes and lists the entire registered suite before executing any selected case. Poll until terminal. Only trust verified case results after successful release. Never fall back to a less restricted route.
+
+| Report | Action |
+| --- | --- |
+| unsupported or incompatible | Choose a worker with all required capabilities. |
+| missing_dependency or denied | Ask the operator to register and authorize the reviewed probe for this owner. |
+| missing_build, unreadable_build or digest_mismatch | Restore the exact approved file in the private store and verify permissions. |
+| disk_limit | Select a profile with enough space for staging. |
+| dependency_failed | Inspect the named probe at position metrics.probes, counting from one. Correct the dependency and use a fresh submission key. |
+| invalid_selection or inventory_failed | Verify name order, binary, loader and complete test catalog on this OS. |
+| scratch_preflight | The restricted probe could not complete its file round trip. No selected test started. |
+| environment | Investigate a reported OS permission, missing file or storage error before evaluating test logic. |
+| assertion | The full expected selection reported a test failure. Inspect the protected result for its assertion or panic. |
+| incomplete | Look for truncated output, absent summaries, ignored, missing or duplicate cases. |
+| uncertain | Preserve the lease and reconcile before retrying. |
+
+A suite invocation uses one approved binary and one lease. It supports up to 100 distinct ASCII Rust test names, one thread of test scheduling, exact filters and 32 KiB bounded output. The allowed names use letters, digits, underscores and colons. The expected filtered count equals the catalog size less the selection size. Unexpected counts, ignored tests, wrong names and absent summaries fail verification. A passing suite returns verified and completionUs, cumulative microseconds at receipt of each successful output line in output order. These include launcher overhead and pipe buffering. They do not measure time inside the assertion. For arbitrary programs, success means a zero exit and satisfied declared checks. No test completeness is implied without an explicit catalog.
+
+## Ordered batches
+
+For one to eight approved programs use either a single digest as above or an ordered list of two to eight digests. The following request needs both builds on the same owner's allowlist.
+
+```json
+{"op":"work.submit","key":"pair-01","requires":["cpu"],"digests":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]}
+```
+
+Submit together only when the programs share the same trust level, actor, owner, profile, resource budget and capability requirements. Order and repetitions form part of the idempotency key check. One FIFO entry consumes one worker and one disposable lease. The programs run sequentially in fresh restricted processes in that workspace. They receive no shared writable volume. Each launch uses the next broker sequence and rechecks authorization. The original lease deadline applies across the batch.
+
+A confirmed nonzero exit stops the batch. After export and release, work.result returns an ordered replies array for the completed prefix. Each element has the same shape as the single reply. Compare metrics.completed with the requested count to identify the unstarted suffix. A revoked or uncertain job cannot export results. A batch cannot be partially retried under its original key. For the worker CLI append the extra digest arguments after the first.
+
+## Operations and recovery
+
+- Send `{"op":"work.cancel","key":"example-01"}` to withdraw queued work. During admission, cancelling waits for a confirmed broker cancellation. Running or cleaning jobs return too_late. Already launched work remains subject to the native runtime limit.
+- Use --drain instead of --serve to process eligible queued requests and exit. One exclusive dispatcher lock protects claims. A new dispatcher marks interrupted claims uncertain and holds their worker. Queued records survive restart. Never replay an uncertain job or release its slot until an operator reconciles the broker lease, native processes and retained output. The [sweeper](../../scripts/desktop_sweep.py) handles lease expiry.
+- To turn routing off, stop new submissions, cancel unwanted waiting jobs, finish admitted work, stop the dispatcher and remove the controller field. Keep both ledgers together for recovery. Existing direct clients continue to use their original interface.
+- After external placement a QA client can use `python3 -I scripts/desktop_worker.py --controller BINARY CONFIG ACTOR RUN cpu DIGEST` in a fresh attempt directory with the dispatcher running. This is explicit per attempt. Never fallback to direct execution on a timeout or ambiguous outcome.
+
+## Private measurement
+
+For a local operator the minimal projection is `SELECT id,worker,state,reason,metrics FROM jobs ORDER BY id`. Keep this private. Do not export the entire ledger. The other columns contain protected routing data. Raw output stays in broker evidence and authorized client receipts.
+
+Queue time ends at claim. Preflight time includes integrity verification, named probes and suite discovery after setup. Metrics.probes counts launched probes including discovery. Metrics.ready refers only to declared prerequisites. Setup includes broker queue time. Execution includes staging, launcher and broker overhead. Process time is the launch and wait measurement inside execution. Cleanup includes export and release. Total is submission to terminal update, excluding external placement and compilation. Reserved MiB is a budget. On Linux peak RSS (KiB) and CPU time (ms) include the restricted helper and its executable. Batch CPU and process durations are sums. Peak RSS is the largest per-launch reading. Unavailable counters are absent. A nonzero exit, admission failure, interruption and failed cleanup are separate outcomes.
