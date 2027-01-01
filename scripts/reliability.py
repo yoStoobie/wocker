@@ -5,6 +5,8 @@ import re
 import sqlite3
 import time
 
+import routing
+
 
 class Deadline:
     def __init__(self,idle,maximum):
@@ -104,7 +106,11 @@ def health(host,db,now):
         profile=host["profiles"][worker["profile"]]
         fits=None if free is None else (free["slots"]>0 and free["cpu"]>=profile["cpu"]
             and free["ram"]>=profile["floor"] and free["disk"]>=profile["disk"])
-        workers[name]=dict(state="idle",phase=None,capacityFits=fits,progressAgeMs=None,workerHeartbeatAgeMs=None)
+        workers[name]=dict(state=routing.available(worker) or "idle",phase=None,capacityFits=fits,progressAgeMs=None,workerHeartbeatAgeMs=None)
+    if db.execute("PRAGMA user_version").fetchone()[0]>=2:
+        for name, in db.execute("SELECT worker FROM build_claims WHERE state='uncertain'"):
+            if name in workers:
+                workers[name].update(state="uncertain",phase="build")
     for name,state,raw in db.execute("SELECT worker,state,metrics FROM jobs WHERE state IN ('admitting','running','cleanup','cancelling','uncertain')"):
         if name in workers:
             metrics=json.loads(raw)

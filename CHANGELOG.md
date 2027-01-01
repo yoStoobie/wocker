@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Match local jobs to authorized workers using live tool probes, resource requirements, availability and expiry. Registered build workers now need per-worker pins and controller ledger version two.
+
 - Added owner-scoped build preflight for pinned Cargo, Rust, the host standard library and cargo-deny.
 
 - Added same-lease atomic rename and file replacement to the Rust scratch client, supervisor and readiness probe.

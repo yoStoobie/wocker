@@ -1,4 +1,4 @@
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing, contextmanager
 import json
 import platform
@@ -13,8 +13,8 @@ import uuid
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import build_tools
 import preflight
-import scratch
 import reliability
+import routing
 
 active=("admitting","running","cleanup","cancelling")
 failures=(KeyError,TypeError,ValueError,OSError,sqlite3.Error,subprocess.SubprocessError)
@@ -31,13 +31,13 @@ def ledger(host):
         db.row_factory=sqlite3.Row
         db.execute("BEGIN IMMEDIATE")
         version=db.execute("PRAGMA user_version").fetchone()[0]
-        if version==0:
-            script=Path(__file__).resolve().parents[1]/"migrations/controller/0001.sql"
+        if version not in (0,1,2):
+            raise ValueError()
+        for n in range(version+1,3):
+            script=Path(__file__).resolve().parents[1]/"migrations/controller"/f"{n:04}.sql"
             for statement in script.read_text().split(";"):
                 if statement.strip():
                     db.execute(statement)
-        elif version!=1:
-            raise ValueError()
         yield db
         db.commit()
     finally:
@@ -52,16 +52,6 @@ def permitted(host,actor,owner,digest):
     return (owner and host["actors"].get(actor)==owner and
             now()<host.get("expires",{}).get(actor,2**63) and
             all(item in host["allowed"].get(owner,[]) for item in cases(digest)))
-
-
-def candidates(host,needs):
-    for name,worker in host["controller"]["workers"].items():
-        profile=host["profiles"][worker["profile"]]
-        caps=set(worker["capabilities"])
-        if (profile["mode"]=="batch" and not profile.get("gpu") and
-            not caps.intersection({"gpu","desktop","linux","windows"}) and
-            set(needs)<=caps|{platform.system().lower()}):
-            yield name
 
 
 def broker(binary,config,row,op,timeout=60,**fields):
@@ -93,6 +83,8 @@ def request(binary,config,actor,packet,run=None):
     if not re.fullmatch("[a-zA-Z0-9_-]{1,96}",key):
         return {"error":"invalid"}
     if op=="work.build-preflight":
+        if "workers" in host["controller"]:
+            return routing.build(config,host,actor,owner,packet,run,ledger)
         report,paths=build_tools.inspect(host.get("buildTools",{}),owner,packet)
         if run and report.get("state")=="ready":
             report["output"]=run(paths)
@@ -113,8 +105,7 @@ def request(binary,config,actor,packet,run=None):
                 digest=packet.get("digest")
                 items=[digest]
             needs=packet.get("requires",[])
-            if (set(packet)-{"op","key","digest","digests","requires","checks","cases","scratchMiB"} or not isinstance(needs,list)
-                or any(not re.fullmatch("[a-z0-9_-]{1,48}",x) for x in needs)):
+            if set(packet)-{"op","key","digest","digests","requires","checks","cases","scratchMiB","tools","memoryMiB","diskMiB"} or not routing.valid(packet):
                 return {"error":"invalid"}
             if (any(not isinstance(item,str) or not re.fullmatch("[a-f0-9]{64}",item) for item in items)
                 or not permitted(host,actor,owner,digest)):
@@ -123,30 +114,37 @@ def request(binary,config,actor,packet,run=None):
             if "error" in plan:
                 return plan
             needs=sorted(set(needs))
-            spec=json.dumps(dict(plan,requires=needs) if plan["checks"] or "cases" in plan else needs)
-            eligible=list(candidates(host,needs))
-            if plan.get("scratchMiB") and eligible:
-                eligible=[w for w in eligible if scratch.fits(host,host["profiles"][host["controller"]["workers"][w]["profile"]],items,plan)]
-                if not eligible:
-                    return {"error":"scratch_insufficient"}
+            spec=json.dumps(dict(plan,requires=needs) if plan["checks"] or len(plan)>1 else needs)
+            if not row or op=="work.preflight":
+                taken=routing.busy(db)
+                db.commit()
+                match,_=routing.select(host,owner,dict(plan,requires=needs),taken,items)
+                db.execute("BEGIN IMMEDIATE")
+                row=db.execute("SELECT * FROM jobs WHERE owner=? AND key=?",(owner,key)).fetchone()
+                if row and row["actor"]!=actor:
+                    return {"error":"missing"}
+                if "error" in match:
+                    return match
+                if match["state"]=="blocked" and (op=="work.preflight" or not row and match["reason"]!="busy"):
+                    if match["reason"]=="unsupported":
+                        return {"error":"unsupported","state":"incompatible"} if op=="work.preflight" else {"error":"unsupported"}
+                    if plan.get("scratchMiB") and match["reason"]=="resources":
+                        return {"error":"scratch_insufficient"}
+                    return match
             if op=="work.preflight":
-                if not eligible:
-                    return {"error":"unsupported","state":"incompatible"}
-                worker=host["controller"]["workers"][eligible[0]]
+                worker=host["controller"]["workers"][match["worker"]]
                 profile=host["profiles"][worker["profile"]]
                 builds=items+list(plan["checks"].values())
                 if "probe" in plan:
                     builds.append(plan["probe"])
                 issue=preflight.verify(host,builds,profile)
                 return dict(state="blocked" if issue else "unverified",reason=issue or "requires_isolated_launch",
-                            os=platform.system().lower(),capabilities=worker["capabilities"],memoryMiB=profile["floor"],
+                            worker=match["worker"],workers=match["workers"],os=platform.system().lower(),capabilities=worker["capabilities"],memoryMiB=profile["floor"],
                             diskMiB=profile["disk"],scratchMiB=plan.get("scratchMiB",0),checks=list(plan["checks"]),inventory="cases" in plan)
             if row:
                 if (row["digest"],row["needs"])!=(digest,spec):
                     return {"error":"conflict"}
                 return view(row)
-            if not any(candidates(host,needs)):
-                return {"error":"unsupported"}
             if db.execute("SELECT count(*) FROM jobs WHERE state='queued'").fetchone()[0]>=host["queue"]:
                 return {"error":"backpressure"}
             ticket=db.execute("INSERT INTO jobs(owner,actor,key,lease,digest,needs,state,created) VALUES(?,?,?,?,?,?,'queued',?)",
@@ -221,22 +219,28 @@ def reconcile(host):
 
 def claim(host):
     with ledger(host) as db:
-        busy={v[0] for v in db.execute("SELECT worker FROM jobs WHERE state IN ('admitting','running','cleanup','cancelling','uncertain')")}
-        for row in db.execute("SELECT * FROM jobs WHERE state='queued' ORDER BY id"):
-            spec=preflight.spec(row)
-            eligible=list(candidates(host,spec["requires"]))
-            if "scratchMiB" in spec:
-                eligible=[w for w in eligible if scratch.fits(host,host["profiles"][host["controller"]["workers"][w]["profile"]],cases(row["digest"]),spec)]
-            allowed=permitted(host,row["actor"],row["owner"],row["digest"])
-            if not eligible or not allowed:
-                db.execute("UPDATE jobs SET state='failed',reason=?,metrics=? WHERE id=?",
-                           ("revoked" if not allowed else "unsupported",json.dumps(dict(totalMs=now()-row["created"])),row["id"]))
-                return False
-            worker=next((name for name in eligible if name not in busy),None)
-            if worker is None:
+        rows=db.execute("SELECT * FROM jobs WHERE state='queued' ORDER BY id").fetchall()
+        taken=routing.busy(db)
+    for row in rows:
+        match={"reason":"revoked"}
+        if permitted(host,row["actor"],row["owner"],row["digest"]):
+            match,_=routing.select(host,row["owner"],preflight.spec(row),taken,cases(row["digest"]),dispatch=True)
+        with ledger(host) as db:
+            if not db.execute("SELECT 1 FROM jobs WHERE id=? AND state='queued'",(row["id"],)).fetchone():
                 continue
+            worker=match.get("worker")
+            reason=match.get("reason") or match.get("error")
+            taken=routing.busy(db)
+            if reason=="busy" or worker and (worker in taken or len(taken)>=host["slots"]):
+                if row["reason"]!="busy":
+                    db.execute("UPDATE jobs SET reason='busy' WHERE id=?",(row["id"],))
+                continue
+            if not worker:
+                db.execute("UPDATE jobs SET state='failed',reason=?,metrics=? WHERE id=?",
+                           (reason,json.dumps(dict(totalMs=now()-row["created"])),row["id"]))
+                return False
             metrics=json.dumps(dict(progressAt=now(),phase="admitting"))
-            db.execute("UPDATE jobs SET state='admitting',worker=?,metrics=? WHERE id=?",(worker,metrics,row["id"]))
+            db.execute("UPDATE jobs SET state='admitting',worker=?,reason=NULL,metrics=? WHERE id=?",(worker,metrics,row["id"]))
             return db.execute("SELECT * FROM jobs WHERE id=?",(row["id"],)).fetchone()
 
 
@@ -251,6 +255,10 @@ def execute(binary,config,host,row,metrics,lease):
         if "probe" in plan:
             builds.append(plan["probe"])
         reason=preflight.verify(host,builds,profile)
+        if not reason and "tools" in plan:
+            match,_=routing.select(host,row["owner"],plan,set(),items,row["worker"])
+            if match.get("state")!="ready":
+                reason=match.get("reason") or "unverified"
         reply=None
         metrics.update(probes=0)
         probes=[(digest,"") for digest in plan["checks"].values()]
@@ -329,12 +337,18 @@ def admit(binary,config,host,row):
     start=now()
     metrics=dict(queueMs=start-row["created"])
     try:
-        profile=host["controller"]["workers"][row["worker"]]["profile"]
+        current=json.loads(Path(config).read_text())
+        worker=host["controller"]["workers"][row["worker"]]
+        if current!=host or routing.available(worker) or not permitted(current,row["actor"],row["owner"],row["digest"]):
+            update(host,row,"failed",metrics,"stale")
+            return
+        profile=worker["profile"]
         limit=reliability.Deadline(120,900)
         lease=broker(binary,config,row,"acquire",profile=profile)
         while True:
             current=json.loads(Path(config).read_text())
-            allowed=(current.get("controller")==host["controller"] and
+            allowed=(current.get("controller")==host["controller"] and not routing.available(worker) and
+                     current.get("buildTools")==host.get("buildTools") and
                      permitted(current,row["actor"],row["owner"],row["digest"]))
             waiting=lease["state"]=="queued"
             ahead=reliability.ahead(host,lease["ticket"]) if waiting else None
@@ -390,7 +404,7 @@ def pump(binary,config,mode="--serve"):
             db.execute("UPDATE jobs SET state='uncertain',reason='interrupted' WHERE state IN ('admitting','running','cleanup','cancelling')")
         futures=[]
         tick=0
-        with ThreadPoolExecutor(max_workers=host["slots"]) as pool:
+        with ThreadPoolExecutor(max_workers=host["slots"]+1) as pool:
             while True:
                 for f in list(futures):
                     if f.done():
@@ -403,7 +417,12 @@ def pump(binary,config,mode="--serve"):
                     reliability.heartbeat(policy).touch()
                     reconcile(policy)
                     tick=time.monotonic()+2
-                row=claim(policy) if len(futures)<host["slots"] else None
+                row=None
+                if len(futures)<host["slots"]:
+                    pending=pool.submit(claim,policy)
+                    while wait([pending],timeout=2).not_done:
+                        reliability.heartbeat(policy).touch()
+                    row=pending.result()
                 if row is False:
                     continue
                 if row:
