@@ -8,6 +8,8 @@
 
 - Added same-lease atomic rename and file replacement to the Rust scratch client, supervisor and readiness probe.
 
+- Titan now dispatches the oldest runnable job, distinguishes heartbeat from queue progress and recovers confirmed releases after an interruption. See [controller operations](docs/api/controller-v1.md#operations-and-recovery).
+
 - Renamed Wocker to Titan. Use `titan` and `titan-desktop`. See [upgrade instructions](docs/adr/003-titan.md) before changing the Windows service.
 
 ### Added

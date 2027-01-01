@@ -4,12 +4,16 @@ import re
 import subprocess
 import sys
 import time
+from pathlib import Path
+
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from reliability import Deadline
 
 
-def submit(endpoint, key, op, **args):
+def submit(endpoint, key, op, timeout=1800, **args):
     result = subprocess.run(endpoint,
                             input=json.dumps(dict(key=key, op=op, **args))+"\n", capture_output=True,
-                            text=True, timeout=1800)
+                            text=True, timeout=timeout)
     if result.returncode:
         raise RuntimeError("Broker refused " + op)
     return json.loads(result.stdout)
@@ -54,18 +58,28 @@ def run(endpoint, key, profile, digest):
 
 def route(endpoint,key,capability,digest,*rest):
     build=dict(digests=[digest,*rest]) if rest else dict(digest=digest)
-    deadline=time.monotonic()+900
-    job=submit(endpoint,key,"work.submit",requires=[capability],**build)
+    deadline=Deadline(180,900)
+    job=submit(endpoint,key,"work.submit",timeout=deadline.remaining(),requires=[capability],**build)
     while job.get("state") in ("queued","admitting","running","cleanup","cancelling"):
-        if time.monotonic()>=deadline:
+        metrics=job.get("metrics",{})
+        marker=(job["state"],metrics.get("progressAt"),metrics.get("completed"),metrics.get("probes"))
+        if not deadline.observe(marker):
             if job["state"] in ("queued","admitting"):
-                submit(endpoint,key,"work.cancel")
+                submit(endpoint,key,"work.cancel",timeout=10)
             return 1
-        time.sleep(.2)
-        job=submit(endpoint,key,"work.status")
+        time.sleep(min(.2,deadline.remaining()))
+        if deadline.remaining():
+            try:
+                job=submit(endpoint,key,"work.status",timeout=deadline.remaining())
+            except subprocess.TimeoutExpired:
+                if job["state"] in ("queued","admitting"):
+                    submit(endpoint,key,"work.cancel",timeout=10)
+                return 1
     if job.get("state") not in ("succeeded","failed"):
         return 1
-    result=submit(endpoint,key,"work.result")
+    if not deadline.remaining():
+        return 1
+    result=submit(endpoint,key,"work.result",timeout=deadline.remaining())
     if "reply" not in result and "replies" not in result:
         return 1
     publish(result)
@@ -74,7 +88,6 @@ def route(endpoint,key,capability,digest,*rest):
 
 if __name__ == "__main__":
     if sys.argv[1]=="--controller":
-        from pathlib import Path
         client=[sys.executable,"-I",str(Path(__file__).with_name("service.py")),*sys.argv[2:5]]
         sys.exit(route(client,*sys.argv[5:]))
     sys.exit(run(sys.argv[1:4],*sys.argv[4:]))
