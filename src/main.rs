@@ -1,3 +1,4 @@
+mod cargo_worker;
 mod plan;
 mod provider;
 
@@ -6,6 +7,11 @@ use std::env;
 fn main() {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
+        [command, cargo, rustc, target] if command == "cargo-test" => {
+            std::process::exit(
+                cargo_worker::run(cargo.as_ref(), rustc.as_ref(), target.as_ref()).unwrap_or(1),
+            );
+        }
         [command] if command == "doctor" => {
             println!("{}", serde_json::to_string(&provider::probe()).unwrap());
         }
@@ -65,7 +71,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "Usage: titan doctor | titan plan job.json | titan broker-status PROJECT | titan broker-request FILE"
+                "Usage: titan doctor | titan plan job.json | titan cargo-test CARGO RUSTC TARGET | titan broker-status PROJECT | titan broker-request FILE"
             );
             std::process::exit(2);
         }

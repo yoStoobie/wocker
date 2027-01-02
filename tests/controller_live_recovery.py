@@ -66,8 +66,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert request("status","finished")["state"]=="cleanup"
     submit("after","alpha")
     c.pump(binary,cfg,"--drain")
-    expect("finished")
-    expect("after")
+    with c.ledger(host):
+        expect("finished")
+        expect("after")
+        assert request("status","after")["state"]=="succeeded"
     assert submit("finished","alpha")["metrics"]["reconciled"]
     with closing(sqlite3.connect(host["db"])) as db:
         assert db.execute("SELECT count(*) FROM transitions WHERE operation='run' AND state='ready'").fetchone()==(2,)
@@ -183,3 +185,42 @@ with tempfile.TemporaryDirectory() as tmp:
     assert hashlib.sha256(data).hexdigest()==manifest["files"][0]["sha256"]
     assert json.loads(data)["reply"]["result"]=="1"
     print("PASS worker adapter, private pipe, native payload and verified output receipt")
+
+    import local
+    client=c.Broker()
+
+    def send(op,**fields):
+        frame=json.dumps(dict(op=op,key="stream",**fields))+"\n"
+        return client.call((binary,cfg,"primary"),frame.encode(),30)
+
+    try:
+        lease=send("acquire",profile="local")
+        process=client.process
+        folder=next(Path(host["root"]).iterdir())
+        marker=folder/"leftover"
+        marker.touch()
+        try:
+            local.pristine(folder,folder/"state",None)
+            raise AssertionError("dirty workspace accepted")
+        except RuntimeError:
+            marker.unlink()
+        for _ in range(2):
+            lease=send("run",sequence=lease["sequence"],digest=digest)
+            assert lease["reply"]["result"]=="1"
+        send("export")
+        assert send("release")["state"]=="released" and not folder.exists()
+        assert client.process is process
+        cfg.write_text(json.dumps(dict(host,actors={})))
+        try:
+            send("status")
+            raise AssertionError("revoked actor accepted")
+        except ValueError:
+            assert process.poll() is not None
+        cfg.write_text(json.dumps(host))
+        assert send("status")["state"]=="released"
+        client.process.kill()
+        client.process.wait()
+        assert send("status")["state"]=="released"
+    finally:
+        client.close()
+    print("PASS broker reuse, clean state, revocation and interrupted pipe recovery")

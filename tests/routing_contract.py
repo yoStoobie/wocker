@@ -6,9 +6,57 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+from unittest.mock import patch
 
 sys.path.insert(0,str(Path("scripts").resolve()))
 import controller as c
+import cargo_worker
+
+with tempfile.TemporaryDirectory() as tmp:
+    tree=Path(tmp)
+    source=tree/"Cargo.lock"
+    source.write_bytes(b"first")
+    before=cargo_worker.snapshot(tree)
+    source.write_bytes(b"other")
+    assert cargo_worker.snapshot(tree)!=before
+    alias=tree/"alias"
+    alias.hardlink_to(source)
+    with patch.object(cargo_worker,"digest",wraps=cargo_worker.digest) as hashes:
+        linked=cargo_worker.snapshot(tree)
+        assert hashes.call_count==1 and linked["alias"]==linked["Cargo.lock"]
+    alias.unlink()
+    alias.write_bytes(b"third")
+    assert cargo_worker.snapshot(tree)!=linked
+    alias.unlink()
+    source.unlink()
+    assert not cargo_worker.snapshot(tree)
+
+with tempfile.TemporaryDirectory() as d:
+    target=Path(d)
+    large=target/"binary"
+    large.write_bytes(b"x"*1100000)
+    baseline=cargo_worker.snapshot(target,target=True)
+    assert cargo_worker.snapshot(target,target=True,previous=baseline)==baseline
+    large.write_bytes(b"x"*1099999+b"y")
+    try:
+        cargo_worker.snapshot(target,target=True,previous=baseline)
+    except ValueError as error:
+        assert str(error)=="artifact changed"
+    else:
+        raise AssertionError("changed target accepted")
+
+
+with tempfile.TemporaryDirectory() as d:
+    path=Path(d)/"rustc"
+    path.write_bytes(b"tool")
+    tools={"cargo":"1.99.0","rustc":"1.99.0"}
+    packet=dict(op="work.build-preflight",key="x",tools=tools)
+    policy=dict(owners={"owner":tools},pins={"rustc":dict(path=str(path),sha256=hashlib.sha256(b"tool").hexdigest())})
+    with patch.object(c.build_tools,"probe") as probe:
+        report,_=c.build_tools.inspect(policy,"owner",packet,fail_fast=True)
+        assert report["state"]=="blocked" and report["tools"][0]["status"]=="missing"
+        probe.assert_not_called()
+
 
 binary,fixture,inputs=map(Path,sys.argv[1:])
 host=json.loads(inputs.read_text())
@@ -50,7 +98,22 @@ with tempfile.TemporaryDirectory() as tmp:
     assert built["worker"]=="second" and built["workers"]["first"]=="missing",built
     assert c.build_job(cfg,"primary",packet,build)["duplicate"]
     assert len(calls)==1
-    report=api("preflight",**args)
+    with patch.object(c.build_tools,"epoch",return_value=1) as clock, patch.object(c.build_tools,"probe",wraps=c.build_tools.probe) as probes:
+        report=api("preflight",**args)
+        count=probes.call_count
+        assert count==3,count
+        assert api("preflight",**args)==report and probes.call_count==count
+        assert api("preflight",**dict(args,tools=dict(needs,cargo="0.0.1")))["workers"]["second"]=="incompatible"
+        saved=pins["cargo"]
+        pins["cargo"]=dict(saved,sha256="0"*64)
+        save()
+        assert api("preflight",**args)["workers"]["second"]=="unverified"
+        pins["cargo"]=saved
+        save()
+        clock.return_value=2
+        assert api("preflight",**args)==report and probes.call_count==2*count
+        assert c.request(binary,cfg,"primary",packet)["state"]=="ready"
+        assert probes.call_count>2*count
     assert report["worker"]=="second" and report["workers"]["first"]=="missing",report
     assert api("preflight",**dict(args,diskMiB=999))["reason"]=="resources"
     assert api("submit",**dict(args,tools=dict(needs,**{"cargo-deny":"0.18.0"})))["reason"]=="missing"

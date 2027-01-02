@@ -8,6 +8,22 @@ The [controller](../../scripts/controller.py) schedules digest-pinned native wor
 
 ## Build worker admission
 
+Broker streaming can keep the local provider alive for one ordinary disposable batch lease. The controller still sends each request through broker authorization. A [fixed-image Space](worker-v1.md#disposable-spaces) uses a fresh provider and one-use proof for every action, even when the broker pipe remains open. The streaming provider rejects Space bindings.
+
+### Trusted Cargo test sessions
+
+Set buildTools.testDebug to `line-tables-only` on the trusted worker to retain file and line information and debug assertions while omitting local variable debug information from test builds. Omit it to retain the project profile. During build execution a failed prerequisite ends that worker's probe sequence. Preflight still reports all requested tools.
+
+Each verification pass hashes small files inline and uses up to four readers for larger files. Hard links to a shared file use one digest within the pass. The manifest retains each path and the worker checks the bytes again on the next pass.
+
+On a dedicated build worker, point the local [Cargo worker](../../scripts/cargo_worker.py) at an approved Titan executable, private worker policy, actor and clean reviewed source snapshot. Supply a distinct job key for each run. For example, `python -I scripts/cargo_worker.py /opt/titan/titan /private/policy primary /private/source first second` runs two jobs. The owner policy must require both Cargo and rustc. Prepare all locked dependencies before starting. Use standard Rust test harnesses and a self-contained workspace with no linked inputs, external path dependencies or workspace overrides for the build directories.
+
+Each key takes a fresh build claim. The [Rust runner](../../src/cargo_worker.rs) runs locked offline tests for all targets with four build jobs and four test threads. Cargo failures retain their exit code. Successful commands with no passing tests, inconsistent counts, ignored tests or filtered tests return 125. The worker stops on failure. A duplicate or denied claim cannot launch a second copy.
+
+Only this invocation owns the temporary target directory. The worker checks the policy, runner, source bytes, tool paths and previous artifact contents before reuse and discards the directory at normal session exit. Tests run again on every accepted key. Protect the policy, runner, source, toolchain and dependency cache externally. The initial snapshot detects changes and does not establish trust. This path inherits the build worker's OS privileges. Keep untrusted workloads on the restricted provider and never expose these local arguments over the service pipe.
+
+Native worker matching retains up to 32 process-local Cargo and Rust compiler probe outputs in 30-second windows. Every match still verifies all executable bytes, applies current owner requirements and checks the standard library when requested. A changed path, digest or file identity requires a new probe. A candidate can stop at its first failed requirement. Cargo build admission, plugin resolution and the selected native worker's final check use live probes. No authorization, lease or test result is cached.
+
 Before building reviewed source, configure an owner minimum set of exact versions and operator-approved SHA-256 pins on the worker. Keep the installation and SDK tree immutable and privately administered. Use real absolute paths to native executables, including the .exe suffix on Windows. Do not pin proxies, installers or scripts. The example pins are placeholders.
 
 ```json
@@ -36,6 +52,14 @@ The [build probes](../../scripts/build_tools.py) use an empty working directory,
 A blocked report carries scope build_worker, reason build_environment, required versions and per-tool status. For missing, provision an approved pin. For incompatible, reconcile the required and actual version. For unverified, check identities or prerequisites. For broken, inspect the reviewed executable and its runtime dependencies on the worker. Invalid declarations and unauthorized actors fail before probing. Raw output and host paths stay private. Treat this as setup evidence only. The restricted child gets no compiler access.
 
 ## Approved Node jobs
+
+A worker recipe can set `nodeTest` to true with Node 24 or newer and exactly one argument-free step such as `[["tools/check.test.mjs"]]`. The runner launches the file directly with the Node test runner and TAP in a new process. The single file runs in that process without a second test subprocess. Use the normal recipe for tests requiring child-process isolation, extra arguments, wrappers or multiple files.
+
+Each step has its own timeoutSeconds budget. A timeout stops the Windows job or POSIX process group before workspace cleanup. Confirmed cleanup produces failed with reason timeout and step exit 124. Submit a new key to retry. If termination or cleanup raises an error, reconcile the uncertain claim before reuse. Keep the outer supervisor to contain detached POSIX sessions. Jobs with pnpm use a private Node compile cache for the lifetime of one workspace.
+
+Node version probes share the 30-second cache. Before using a cached version, the worker checks every byte against the approved pin. A process can keep one verified image each of Node and Cargo, up to 128 MiB each. A new pin requires SHA-256 verification. Subsequent checks compare all bytes including length. Larger files are hashed each time.
+
+Windows jobs search the system WindowsPowerShell directory after System32. POSIX workers preserve archived Unix execute bits when unpacking files. They discard special permission bits.
 
 The authenticated service accepts these two frames. A recipe grants every active actor of the configured owner permission to run its fixed steps. Keep each recipe in a dedicated trust domain.
 
@@ -184,6 +208,12 @@ The first request inspects the first eligible profile and hashes the approved in
 A suite invocation uses one approved binary and one lease. It supports up to 100 distinct ASCII Rust test names, one thread of test scheduling, exact filters and 32 KiB bounded output. The allowed names use letters, digits, underscores and colons. The expected filtered count equals the catalog size less the selection size. Unexpected counts, ignored tests, wrong names and absent summaries fail verification. A passing suite returns verified and completionUs, cumulative microseconds at receipt of each successful output line in output order. These include launcher overhead and pipe buffering. They do not measure time inside the assertion. For arbitrary programs, success means a zero exit and satisfied declared checks. No test completeness is implied without an explicit catalog.
 
 ## Ordered batches
+
+Preflight hashes each distinct input once per verification pass with at most two readers. The selected worker can check tools concurrently. Input errors retain request order. Every launch independently verifies the staged copy before execution. Identical digests in a batch still run once per requested position.
+
+For registered test suites, supply one list of case indices per digest in the same order. For example, `"cases":[[0,1],[2]]` selects two cases from the first suite and one from the second. Register every suite in the batch. Keep a single digest's case list flat. Submit scratch builds separately.
+
+Titan checks all inventories before running the first selection. Only payload results appear in `replies`. A changed catalog invalidates the selection. Each controller thread keeps a broker pipe for one actor and configuration at a time. The local provider stays alive within a disposable batch lease, checks for an empty workspace around each launch and exits on teardown. Each program still starts in a fresh restricted process. On Linux the reported peak RSS can include earlier children of that provider.
 
 For one to eight approved programs use either a single digest as above or an ordered list of two to eight digests. The following request needs both builds on the same owner's allowlist.
 

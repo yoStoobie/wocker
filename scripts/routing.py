@@ -31,7 +31,7 @@ def available(worker):
         return "busy"
 
 
-def select(host,owner,plan,taken,items=(),only=None,dispatch=False):
+def select(host,owner,plan,taken,items=(),only=None,dispatch=False,fail_fast=False):
     statuses={}
     diagnostics={}
     policy=host.get("buildTools",{})
@@ -59,7 +59,8 @@ def select(host,owner,plan,taken,items=(),only=None,dispatch=False):
         report={}
         if "tools" in plan:
             packet=dict(op="work.build-preflight",key="match",tools=plan["tools"])
-            report,paths=build_tools.inspect(dict(policy,pins=worker.get("pins",{})),owner,packet)
+            report,paths=build_tools.inspect(dict(policy,pins=worker.get("pins",{})),owner,packet,fail_fast=fail_fast,
+                                             matching=only is None and plan.get("op") not in ("work.build-preflight","work.job","work.job-preflight"))
             if "error" in report:
                 return report,{}
             if report["state"]!="ready":
@@ -88,7 +89,7 @@ def build(config,host,actor,owner,packet,run,ledger,identity=None):
         if run and (prev:=duplicate(db)):
             return prev
         taken=busy(db)
-    report,paths=select(host,owner,packet,taken)
+    report,paths=select(host,owner,packet,taken,fail_fast=bool(run) and not identity)
     if not run or report.get("state")!="ready":
         return report
     worker=report["worker"]
@@ -101,7 +102,7 @@ def build(config,host,actor,owner,packet,run,ledger,identity=None):
         if json.loads(Path(config).read_text())!=host or now()>=host.get("expires",{}).get(actor,2**63) or available(host["controller"]["workers"][worker]):
             return dict(state="blocked",reason="stale")
         db.execute("INSERT INTO build_claims VALUES(?,?,?,?,?,'uncertain')",(owner,actor,packet["key"],spec,worker))
-    report["output"]=run(paths)
+    report["output"]=run(paths,host["controller"]["workers"][worker]["pins"]) if identity else run(paths)
     state="completed"
     if identity:
         state=report["state"]=report["output"]["state"]
