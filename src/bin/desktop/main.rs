@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    io::{Read, Write},
+    io::{BufRead, Read, Write},
     process::{Command, Stdio},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -115,8 +115,7 @@ fn save(tx: &Transaction, l: &Lease, op: &str, elapsed: u64) -> Result<()> {
     Ok(())
 }
 
-fn run() -> Result<Value> {
-    let args: Vec<_> = std::env::args().collect();
+fn run(args: &[String], request: &[u8], session: Option<&mut driver::Session>) -> Result<Value> {
     let config = args.get(1).ok_or("config")?;
     let actor = args.get(2).ok_or("actor")?;
     let host: Host = serde_json::from_slice(&std::fs::read(config)?)?;
@@ -130,12 +129,10 @@ fn run() -> Result<Value> {
     if host.expires.get(actor).is_some_and(|until| *until <= now()) {
         return Err("expired".into());
     }
-    let mut request = Vec::new();
-    std::io::stdin().take(4097).read_to_end(&mut request)?;
     if request.len() > 4096 {
         return Err("limits".into());
     }
-    let r: Request = serde_json::from_slice(&request)?;
+    let r: Request = serde_json::from_slice(request)?;
     let mut db = Connection::open(&host.db)?;
     db.busy_timeout(Duration::from_secs(5))?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -274,7 +271,7 @@ fn run() -> Result<Value> {
         }
         save(&tx, &l, action, 0)?;
         tx.commit()?;
-        let result = driver(&host, config, &l, action, &r);
+        let result = driver(&host, config, &l, action, &r, session);
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let current = lookup(&tx, &host, owner, actor, &r)?;
         if current.state != "pending" || current.seq != l.seq {
@@ -325,9 +322,12 @@ fn run() -> Result<Value> {
     Ok(response)
 }
 
-fn main() {
-    match run() {
-        Ok(v) => println!("{v}"),
+fn respond(result: Result<Value>) -> bool {
+    match result {
+        Ok(v) => {
+            println!("{v}");
+            true
+        }
         Err(e) => {
             let message = e.to_string();
             let code = match message.as_str() {
@@ -337,7 +337,32 @@ fn main() {
                 _ => "unavailable",
             };
             println!("{}", json!({"error":code}));
-            std::process::exit(1)
+            false
         }
     }
+}
+
+fn main() -> std::io::Result<()> {
+    let args: Vec<_> = std::env::args().collect();
+    let mut input = std::io::stdin().lock();
+    let mut request = Vec::new();
+    if args.get(3).is_some_and(|arg| arg == "--stream") {
+        let mut session = driver::Session::default();
+        loop {
+            request.clear();
+            if (&mut input).take(4098).read_until(b'\n', &mut request)? == 0 {
+                break;
+            }
+            if request.pop() != Some(b'\n') || !respond(run(&args, &request, Some(&mut session))) {
+                break;
+            }
+            std::io::stdout().flush()?;
+        }
+    } else {
+        input.take(4097).read_to_end(&mut request)?;
+        if !respond(run(&args, &request, None)) {
+            std::process::exit(1);
+        }
+    }
+    Ok(())
 }

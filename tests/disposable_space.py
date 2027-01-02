@@ -69,5 +69,17 @@ with tempfile.TemporaryDirectory() as temp:
         db.execute("UPDATE desktops SET record=json_set(record,'$.expires',0) WHERE key='waiting'")
     subprocess.run([sys.executable,"scripts/desktop_sweep.py",binary,config],check=True)
     assert call("status","waiting",**queued)["receipt"]["teardown"]=="confirmed"
+    with subprocess.Popen([binary,config,"a","--stream"],stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE,text=True) as broker:
+        def send(op,**fields):
+            print(json.dumps(dict(op=op,key="streamed",**fields)),file=broker.stdin,flush=True)
+            return json.loads(broker.stdout.readline())
+        opened=send("acquire",profile="fixed")
+        receipt=opened["receipt"]
+        fresh=dict(space=receipt["space"],generation=receipt["generation"])
+        assert send("run",sequence=opened["sequence"],digest=digest,**fresh)["reply"]["result"]=="1"
+        assert send("cancel",**fresh)["receipt"]["teardown"]=="confirmed"
+        broker.stdin.close()
+        assert broker.wait(timeout=10)==0
     assert not list(root.iterdir())
     print("PASS fixed image, controller fencing, replacement, reconciliation and expiry")

@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import platform
 import re
+import signal
+import select
 import subprocess
 import tempfile
 import time
@@ -135,7 +137,7 @@ def prerequisites(root,paths,job):
             return "cache_file_missing"
 
 
-def prepare(host,owner,job,paths,root,publish):
+def prepare(host,owner,job,paths,root,publish,pins):
     src=root/"src"
     reason="source_integrity"
     try:
@@ -152,7 +154,7 @@ def prepare(host,owner,job,paths,root,publish):
         reason="cache_integrity"
         pin=job["cache"]
         key=[owner,platform.system(),platform.machine(),job.get("msvc"),job["locks"],job["tools"],pin["sha256"],
-             {k:digest(p.read_bytes()) for k,p in paths.items()}]
+             {name:pins[name]["sha256"] for name in paths}]
         cache=Path(host["jobCache"])
         if not cache.is_absolute():
             raise ValueError()
@@ -232,19 +234,59 @@ def environment(root,paths,job):
     return {k:str(v) for k,v in env.items()}
 
 
-def execute(host,owner,job,paths,publish):
+def run_step(argv,*,cwd,env,stdout,timeout):
+    if os.name=="nt":
+        from native_windows import build_step
+        return build_step(argv,cwd,env,stdout,timeout)
+    with subprocess.Popen(argv,cwd=cwd,env=env,stdin=subprocess.DEVNULL,stdout=stdout,
+                          stderr=subprocess.STDOUT,start_new_session=True) as child:
+        try:
+            if hasattr(os,"pidfd_open"):
+                fd=os.pidfd_open(child.pid)
+                try:
+                    poll=select.poll()
+                    poll.register(fd,select.POLLIN)
+                    if not poll.poll(int(timeout*1000)):
+                        raise subprocess.TimeoutExpired(argv,timeout)
+                finally:
+                    os.close(fd)
+                code=child.wait()
+            else:
+                code=child.wait(timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid,signal.SIGKILL)
+            child.wait()
+            raise
+        return subprocess.CompletedProcess(argv,code)
+
+
+def node_test(job):
+    steps=job["steps"]
+    return (job["nodeTest"] is True and len(steps)==1 and len(steps[0])==1
+            and re.fullmatch(r"[a-zA-Z0-9_./-]+\.test\.[cm]?js",steps[0][0])
+            and re.fullmatch(r"(?:2[4-9]|[3-9][0-9])\.[0-9]+\.[0-9]+",job["tools"]["node"]))
+
+
+def execute(host,owner,job,paths,publish,pins):
     with tempfile.TemporaryDirectory() as d:
         root=Path(d).resolve()
-        result=prepare(host,owner,job,paths,root,publish)
+        result=prepare(host,owner,job,paths,root,publish,pins)
         if not publish or result["state"]!="ready":
             return result
         env=environment(root,paths,job)
+        if "pnpm" in paths:
+            env["NODE_COMPILE_CACHE"]=str(root/"node-cache")
+        flags=["--test","--test-isolation=none","--test-reporter=tap"] if job.get("nodeTest") else []
         result["steps"]=[]
         for step in job["steps"]:
             started=time.monotonic()
             with tempfile.TemporaryFile() as log:
-                p=subprocess.run([paths["node"],*step],env=env,cwd=root/"src",stdin=subprocess.DEVNULL,
-                                 stdout=log,stderr=subprocess.STDOUT,timeout=job.get("timeoutSeconds",1200))
+                try:
+                    p=run_step([paths["node"],*flags,*step],env=env,cwd=root/"src",stdout=log,
+                               timeout=job.get("timeoutSeconds",1200))
+                except subprocess.TimeoutExpired:
+                    result["steps"].append(dict(exit=124,ms=round((time.monotonic()-started)*1000)))
+                    return dict(result,state="failed",reason="timeout")
                 log.seek(max(0,log.tell()-65536))
                 tail=log.read().decode(errors="replace")
             result["steps"].append(dict(exit=p.returncode,ms=round((time.monotonic()-started)*1000)))
@@ -282,6 +324,8 @@ def submit(config,host,actor,owner,packet,ledger):
         any(not isinstance(s,list) or not s or not all(isinstance(a,str) for a in s)
             or s[0].startswith("-") or not s[0].endswith((".js",".mjs",".cjs")) for s in job["steps"])):
         return dict(error="invalid",reason="recipe_policy")
+    if "nodeTest" in job and not node_test(job):
+        return dict(error="invalid",reason="recipe_policy")
     plan=dict(op=packet["op"],key=packet["key"],tools=job["tools"],
               requires=job.get("requires",[]),memoryMiB=job.get("memoryMiB",1),diskMiB=job.get("diskMiB",1))
     if packet["op"]=="work.job-preflight":
@@ -289,7 +333,8 @@ def submit(config,host,actor,owner,packet,ledger):
             taken=routing.busy(db)
         report,paths=routing.select(host,owner,plan,taken)
         if report.get("state")=="ready":
-            report.update(execute(host,owner,job,paths,False))
+            pins=host["controller"]["workers"][report["worker"]]["pins"]
+            report.update(execute(host,owner,job,paths,False,pins))
         return report
     identity=digest(json.dumps([name,job],sort_keys=True).encode())
-    return routing.build(config,host,actor,owner,plan,lambda paths:execute(host,owner,job,paths,True),ledger,identity)
+    return routing.build(config,host,actor,owner,plan,lambda paths,pins:execute(host,owner,job,paths,True,pins),ledger,identity)

@@ -1,5 +1,5 @@
-from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import closing, contextmanager
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import closing, contextmanager, suppress
 import json
 import platform
 from pathlib import Path
@@ -7,6 +7,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import uuid
 
@@ -27,12 +28,16 @@ def now():
 
 
 @contextmanager
-def ledger(host):
+def ledger(host,read=False):
     db=sqlite3.connect(host["controller"]["db"],timeout=10)
     try:
         db.row_factory=sqlite3.Row
-        db.execute("BEGIN IMMEDIATE")
+        db.execute("BEGIN" if read else "BEGIN IMMEDIATE")
         version=db.execute("PRAGMA user_version").fetchone()[0]
+        if read and version<2:
+            db.rollback()
+            db.execute("BEGIN IMMEDIATE")
+            version=db.execute("PRAGMA user_version").fetchone()[0]
         if version not in (0,1,2):
             raise ValueError()
         for n in range(version+1,3):
@@ -56,8 +61,63 @@ def permitted(host,actor,owner,digest):
             all(item in host["allowed"].get(owner,[]) for item in cases(digest)))
 
 
+channel=threading.local()
+
+
+class Broker:
+    process=None
+
+    def close(self):
+        p=self.process
+        if p is None:
+            return
+        self.process=None
+        with suppress(OSError):
+            p.stdin.close()
+        try:
+            p.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+        p.stdout.close()
+
+    def call(self,command,data,timeout):
+        if self.process is None or command!=self.command or self.process.poll() is not None:
+            self.close()
+            self.command=command
+            self.process=subprocess.Popen([*command,"--stream"],stdin=subprocess.PIPE,
+                                          stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+        p=self.process
+        timer=threading.Timer(timeout,p.kill)
+        timer.start()
+        try:
+            if p.stdin.write(data)!=len(data):
+                raise ValueError()
+            p.stdin.flush()
+            raw=p.stdout.readline(262145)
+            if len(raw)>262144 or not raw.endswith(b"\n"):
+                raise ValueError()
+            reply=json.loads(raw)
+            if "error" in reply:
+                raise ValueError()
+            return reply
+        except failures:
+            self.close()
+            raise
+        finally:
+            timer.cancel()
+            timer.join()
+
+
+def init_channel(channels):
+    channel.client=Broker()
+    channels.append(channel.client)
+
+
 def broker(binary,config,row,op,timeout=60,**fields):
     data=json.dumps(dict(op=op,key=row["lease"],**fields))
+    if hasattr(channel,"client"):
+        return channel.client.call((binary,config,row["actor"]),(data+"\n").encode(),timeout)
     p=subprocess.run([binary,config,row["actor"]],input=data,text=True,capture_output=True,timeout=timeout)
     reply=json.loads(p.stdout)
     if p.returncode or "error" in reply:
@@ -98,7 +158,7 @@ def request(binary,config,actor,packet,run=None):
         return report
     if run:
         return {"error":"invalid"}
-    with ledger(host) as db:
+    with ledger(host,read=op in ("work.status","work.result","work.preflight")) as db:
         row=db.execute("SELECT * FROM jobs WHERE owner=? AND key=?",(owner,key)).fetchone()
         if row and row["actor"]!=actor:
             return {"error":"missing"}
@@ -126,7 +186,7 @@ def request(binary,config,actor,packet,run=None):
                 taken=routing.busy(db)
                 db.commit()
                 match,_=routing.select(host,owner,dict(plan,requires=needs),taken,items)
-                db.execute("BEGIN IMMEDIATE")
+                db.execute("BEGIN" if op=="work.preflight" else "BEGIN IMMEDIATE")
                 row=db.execute("SELECT * FROM jobs WHERE owner=? AND key=?",(owner,key)).fetchone()
                 if row and row["actor"]!=actor:
                     return {"error":"missing"}
@@ -139,6 +199,7 @@ def request(binary,config,actor,packet,run=None):
                         return {"error":"scratch_insufficient"}
                     return match
             if op=="work.preflight":
+                db.commit()
                 worker=host["controller"]["workers"][match["worker"]]
                 profile=host["profiles"][worker["profile"]]
                 builds=items+list(plan["checks"].values())
@@ -205,7 +266,7 @@ def update(host,row,state,metrics,reason=None):
 
 
 def reconcile(host):
-    with ledger(host) as db:
+    with ledger(host,read=True) as db:
         rows=db.execute("SELECT * FROM jobs WHERE state='uncertain'").fetchall()
     for row in rows:
         try:
@@ -225,7 +286,7 @@ def reconcile(host):
 
 
 def claim(host):
-    with ledger(host) as db:
+    with ledger(host,read=True) as db:
         rows=db.execute("SELECT * FROM jobs WHERE state='queued' ORDER BY id").fetchall()
         taken=routing.busy(db)
     for row in rows:
@@ -261,16 +322,20 @@ def execute(binary,config,host,row,metrics,lease):
         builds=items+list(plan["checks"].values())
         if "probe" in plan:
             builds.append(plan["probe"])
-        reason=preflight.verify(host,builds,profile)
-        if not reason and "tools" in plan:
-            match,_=routing.select(host,row["owner"],plan,set(),items,row["worker"])
-            if match.get("state")!="ready":
+        if "tools" in plan:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                integrity=pool.submit(preflight.verify,host,builds,profile)
+                match,_=routing.select(host,row["owner"],plan,set(),items,row["worker"])
+                reason=integrity.result()
+            if not reason and match.get("state")!="ready":
                 reason=match.get("reason") or "unverified"
+        else:
+            reason=preflight.verify(host,builds,profile)
         reply=None
         metrics.update(probes=0)
         probes=[(digest,"") for digest in plan["checks"].values()]
         if "cases" in plan:
-            probes.append((items[0],"inventory"))
+            probes.extend((item,"inventory") for item in items)
         for digest,target in probes:
             if reason:
                 break
@@ -289,14 +354,16 @@ def execute(binary,config,host,row,metrics,lease):
         start=now()
         metrics.update(completed=0,processMs=0)
         update(host,row,"running",metrics)
-        for digest in items:
+        for index,digest in enumerate(items):
             if reason:
                 break
             policy=json.loads(Path(config).read_text())
             if not permitted(policy,row["actor"],row["owner"],row["digest"]) or not preflight.authorized(policy,row,items):
                 reason="revoked"
                 break
-            target=json.dumps(plan["cases"]) if "cases" in plan else ""
+            target=""
+            if "cases" in plan:
+                target=json.dumps(plan["cases"] if len(items)==1 else plan["cases"][index])
             if "scratchMiB" in plan:
                 target=json.dumps(dict(cases=plan["cases"],scratchMiB=plan["scratchMiB"],probe=plan["probe"]))
             lease=broker(binary,config,row,"run",sequence=lease["sequence"],digest=digest,target=target)
@@ -405,13 +472,14 @@ def pump(binary,config,mode="--serve"):
     host=json.loads(Path(config).read_text())
     path=host["controller"]["db"]
     lock=sqlite3.connect(path+".lock",timeout=0)
+    channels=[]
     try:
         lock.execute("BEGIN EXCLUSIVE")
         with ledger(host) as db:
             db.execute("UPDATE jobs SET state='uncertain',reason='interrupted' WHERE state IN ('admitting','running','cleanup','cancelling')")
         futures=[]
         tick=0
-        with ThreadPoolExecutor(max_workers=host["slots"]+1) as pool:
+        with ThreadPoolExecutor(max_workers=host["slots"]+1,initializer=init_channel,initargs=(channels,)) as pool:
             while True:
                 for f in list(futures):
                     if f.done():
@@ -436,9 +504,13 @@ def pump(binary,config,mode="--serve"):
                     futures.append(pool.submit(admit,binary,config,policy,row))
                 elif not futures and mode=="--drain":
                     return
+                elif futures:
+                    wait(futures,timeout=.1,return_when=FIRST_COMPLETED)
                 else:
                     time.sleep(.1)
     finally:
+        for client in channels:
+            client.close()
         if lock.in_transaction:
             reliability.heartbeat(host).unlink(missing_ok=True)
         lock.close()

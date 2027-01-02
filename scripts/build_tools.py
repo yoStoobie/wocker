@@ -1,12 +1,15 @@
+from contextlib import nullcontext
+from functools import lru_cache
 import hashlib
 import io
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import tempfile
+import time
 import zipfile
-import stat
 
 names={"rustc","rust-std","cargo","cargo-deny","node","pnpm"}
 
@@ -42,7 +45,53 @@ def probe(command,root):
                           capture_output=True,timeout=10)
 
 
-def inspect(policy,owner,packet):
+def epoch():
+    return int(time.monotonic()//30)
+
+
+@lru_cache(maxsize=32)
+def cached_probe(command,digest,identity,window):
+    with tempfile.TemporaryDirectory() as d:
+        result=probe(command,Path(d))
+    result.check_returncode()
+    return result.stdout
+
+
+def output(command,pin,root):
+    if root is not None:
+        result=probe(command,root)
+        result.check_returncode()
+        return result.stdout
+    stat=command[0].stat()
+    identity=(stat.st_dev,stat.st_ino,stat.st_mode,stat.st_mtime_ns,stat.st_ctime_ns)
+    return cached_probe(tuple(command),pin["sha256"],identity,epoch())
+
+
+verified={}
+
+
+def matches(path,pin,name):
+    if name not in ("node","cargo") or path.stat().st_size>128*1024*1024:
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream,"sha256").hexdigest()==pin
+    prior=verified.get(name)
+    with path.open("rb") as stream:
+        if prior and prior[0]==pin:
+            return all(stream.read(len(block))==block for block in prior[1]) and not stream.read(1)
+        digest=hashlib.sha256()
+        blocks=[]
+        while block:=stream.read(1024*1024):
+            if len(blocks)==128:
+                return False
+            digest.update(block)
+            blocks.append(block)
+    if digest.hexdigest()!=pin:
+        return False
+    verified[name]=(pin,blocks)
+    return True
+
+
+def inspect(policy,owner,packet,matching=False,fail_fast=False):
     base=policy.get("owners",{}).get(owner)
     if not base:
         return {"error":"denied"},{}
@@ -56,9 +105,12 @@ def inspect(policy,owner,packet):
         return {"error":"invalid"},{}
     paths={}
     results=[]
-    with tempfile.TemporaryDirectory() as d:
-        root=Path(d)
+    reuse=matching and not {"cargo-deny","pnpm"} & needs.keys()
+    with nullcontext() if reuse else tempfile.TemporaryDirectory() as d:
+        root=None if reuse else Path(d)
         for name in ("cargo","rustc","rust-std","cargo-deny","node","pnpm"):
+            if (matching or fail_fast) and results and results[-1]["status"]!="ready":
+                break
             if name not in needs:
                 continue
             row=dict(name=name,required=needs[name],status="broken")
@@ -68,9 +120,9 @@ def inspect(policy,owner,packet):
                     if "rustc" not in paths:
                         row["status"]="unverified"
                         continue
-                    r=probe([paths["rustc"],"--print","target-libdir"],root)
-                    lib=Path(os.fsdecode(r.stdout.strip()))
-                    if r.returncode or not lib.is_absolute():
+                    raw=output([paths["rustc"],"--print","target-libdir"],policy["pins"]["rustc"],root)
+                    lib=Path(os.fsdecode(raw.strip()))
+                    if not lib.is_absolute():
                         continue
                     if not any(p.is_file() and p.stat().st_size for p in lib.glob("libstd-*.rlib")):
                         row["status"]="missing"
@@ -84,8 +136,12 @@ def inspect(policy,owner,packet):
                         continue
                     present=path and path.is_file()
                     if present:
-                        data=path.read_bytes()
-                        if hashlib.sha256(data).hexdigest()!=pin["sha256"]:
+                        if name in ("cargo-deny","pnpm"):
+                            data=path.read_bytes()
+                            valid=hashlib.sha256(data).hexdigest()==pin["sha256"]
+                        else:
+                            valid=matches(path,pin["sha256"],name)
+                        if not valid:
                             row["status"]="unverified"
                             continue
                     if name=="cargo-deny":
@@ -101,20 +157,23 @@ def inspect(policy,owner,packet):
                         if not present:
                             row["status"]="missing" if r.returncode and b"no such command" in r.stderr else "unverified"
                             continue
+                        if r.returncode:
+                            continue
+                        raw=r.stdout
                     elif present and name=="pnpm":
                         if "node" not in paths:
                             row["status"]="unverified"
                             continue
                         unpack(io.BytesIO(data),root/"pm")
-                        r=probe([paths["node"],root/"pm/bin/pnpm.mjs","--version"],root)
+                        raw=output([paths["node"],root/"pm/bin/pnpm.mjs","--version"],pin,root)
                     elif present:
-                        r=probe([path,"--version"],root)
+                        raw=output([path,"--version"],pin,None if name=="node" else root)
                     else:
                         row["status"]="missing"
                         continue
                     prefix={"node":b"v","pnpm":b""}.get(name,name.encode()+b" ")
-                    version=re.match(prefix+rb"([0-9]+\.[0-9]+\.[0-9]+)(?:\s|$)",r.stdout)
-                    if r.returncode or not version:
+                    version=re.match(prefix+rb"([0-9]+\.[0-9]+\.[0-9]+)(?:\s|$)",raw)
+                    if not version:
                         continue
                     actual=version[1].decode()
                 row["actual"]=actual

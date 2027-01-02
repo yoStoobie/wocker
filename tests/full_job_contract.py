@@ -7,8 +7,10 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from unittest.mock import patch
 
 sys.path.insert(0,str(Path("scripts").resolve()))
+import build_tools
 import controller
 import full_job
 
@@ -100,7 +102,58 @@ def check_store(pins):
         print("offline pnpm store passed",flush=True)
 
 
+def check_node_test():
+    job=dict(nodeTest=True,steps=[["tools/one.test.mjs"]],tools={"node":"24.21.0"})
+    assert full_job.node_test(job)
+    for steps in ([["--eval"]],[["one.test.js","--watch"]],[["one.test.js"],["two.test.js"]],[["*.test.mjs"]]):
+        assert not full_job.node_test(dict(job,steps=steps))
+    assert not full_job.node_test(dict(job,tools={"node":"18.0.0"}))
+
+
+def check_binary_bytes():
+    with tempfile.TemporaryDirectory() as tmp:
+        path=Path(tmp)/"cargo"
+        data=b"x"*(1024*1024)+b"tail"
+        pin=hashlib.sha256(data).hexdigest()
+        path.write_bytes(data)
+        assert build_tools.matches(path,pin,"cargo")
+        with patch.object(hashlib,"sha256",side_effect=AssertionError):
+            assert build_tools.matches(path,pin,"cargo")
+            for changed in (data[:-1],data+b"1",data[:-1]+b"X",b""):
+                path.write_bytes(changed)
+                assert not build_tools.matches(path,pin,"cargo")
+        assert not build_tools.matches(path,"a"*64,"cargo")
+        build_tools.verified.clear()
+
+
+def check_node_probe():
+    with tempfile.TemporaryDirectory() as tmp:
+        node=Path(tmp)/"node"
+        node.write_bytes(b"first")
+        pin=dict(path=str(node),sha256=hashlib.sha256(node.read_bytes()).hexdigest())
+        needs={"node":"24.21.0"}
+        policy=dict(owners={"project":needs},pins={"node":pin})
+        packet=dict(op="work.build-preflight",key="first",tools=needs)
+        def inspect():
+            return build_tools.inspect(policy,"project",packet)[0]
+        failed=subprocess.CompletedProcess([],1,b"")
+        success=subprocess.CompletedProcess([],0,b"v24.21.0")
+        with patch.object(build_tools,"probe",side_effect=[failed,success,success,success]) as probe, patch.object(build_tools.time,"monotonic",return_value=90) as clock:
+            assert inspect()["state"]=="blocked"
+            assert inspect()["state"]=="ready" and inspect()["state"]=="ready" and probe.call_count==2
+            node.write_bytes(b"other")
+            assert inspect()["tools"][0]["status"]=="unverified"
+            pin["sha256"]=hashlib.sha256(node.read_bytes()).hexdigest()
+            assert inspect()["state"]=="ready" and probe.call_count==3
+            clock.return_value=130
+            assert inspect()["state"]=="ready" and probe.call_count==4
+            assert build_tools.inspect(policy,"outsider",packet)[0]["error"]=="denied"
+
+
 def exercise(pins,tools):
+    check_node_test()
+    check_binary_bytes()
+    check_node_probe()
     check_store(pins)
     check_seed()
     with tempfile.TemporaryDirectory() as d:

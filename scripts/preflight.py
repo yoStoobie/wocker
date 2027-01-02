@@ -58,13 +58,19 @@ def plan(host,owner,items,packet):
         if key in packet:
             spec[key]=dict(sorted(packet[key].items())) if key=="tools" else packet[key]
     if any(d in suites for d in items) or "cases" in packet:
-        names=suites.get(items[0])
         indices=packet.get("cases")
-        if (len(items)!=1 or not isinstance(names,list) or not 1<=len(names)<=100 or
-            any(not re.fullmatch("[A-Za-z0-9_:]{1,160}",s) for s in names) or
-            len(set(names))!=len(names) or not selection(names,indices)):
+        groups=[indices] if len(items)==1 else indices
+        if not isinstance(groups,list) or len(groups)!=len(items):
             return dict(error="invalid_selection")
-        spec.update(cases=indices,catalog=hashlib.sha256(json.dumps(names).encode()).hexdigest())
+        catalogs=[]
+        for digest,group in zip(items,groups):
+            names=suites.get(digest)
+            if (not isinstance(names,list) or not 1<=len(names)<=100 or
+                any(not re.fullmatch("[A-Za-z0-9_:]{1,160}",s) for s in names) or
+                len(set(names))!=len(names) or not selection(names,group)):
+                return dict(error="invalid_selection")
+            catalogs.append(hashlib.sha256(json.dumps(names).encode()).hexdigest())
+        spec.update(cases=indices,catalog=catalogs[0] if len(items)==1 else catalogs)
     return spec
 
 
@@ -82,7 +88,7 @@ def authorized(host,row,items):
 
 
 def verify(host,items,profile):
-    for item in items:
+    def check(item):
         path=Path(host["store"])/item
         try:
             if path.is_symlink() or not path.is_file():
@@ -94,6 +100,13 @@ def verify(host,items,profile):
                     return "digest_mismatch"
         except OSError:
             return "unreadable_build"
+
+    unique=list(dict.fromkeys(items))
+    if len(unique)<2:
+        return check(unique[0]) if unique else None
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        return next((issue for issue in pool.map(check,unique) if issue),None)
 
 
 def arguments(names,target):

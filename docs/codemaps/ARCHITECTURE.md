@@ -4,7 +4,21 @@ The [Space binding](../../src/bin/desktop/space.rs) checks fixed batch policy, o
 
 The [QA observer](../../scripts/observation.py) evaluates one explicitly enrolled candidate through the private service. Its inventory is separate from the dispatch registry. It returns advisory readiness and a proposed lease key without opening either ledger.
 
+The full job runner chooses fixed test arguments for approved single-file Node recipes. The Cargo worker passes the optional test debug profile to the native runner through its private environment.
+
+The trusted build runner uses native_windows.build_step to launch directly in a Windows job with kill-on-close. POSIX steps start in fresh process groups. The Cargo worker retains at most 64 MiB of large target contents for exact comparison during warm runs and verifies remaining files by digest.
+
 The [trusted job runner](../../scripts/full_job.py) resolves an owner-approved recipe through the controller, routes pinned tools, checks archives, verifies optional Windows SDK pins, publishes a verified private cache seed and runs fixed Node steps on the supervised worker. The [offline audit adapter](../../src/bin/deny.rs) restricts plugin arguments and delegates to the pinned worker executable. Browser jobs use disposable Windows profile directories.
+
+The Cargo verifier groups hard links by filesystem and file identity during a single scan. The manifest associates the resulting digest with each path. No digest survives as a substitute for reading a file during the next scan.
+
+The local [Cargo worker](../../scripts/cargo_worker.py) uses the existing build claim before calling [Rust test execution](../../src/cargo_worker.rs). One reviewed workspace and actor own the session. Cargo handles compilation and dependency fingerprints. The worker verifies the retained target contents between jobs and the Rust process checks harness summaries.
+
+The [tool checker](../../scripts/build_tools.py) shares short-lived version and library path observations only during [worker matching](../../scripts/routing.py). The broker starts the standard-library provider named local.py without Python site initialization. The [provider](../../scripts/local.py) defers execution imports until it needs them.
+
+The [controller](../../scripts/controller.py) owns a broker pipe per active executor thread. The [driver](../../src/bin/desktop/driver.rs) reuses a local provider only within one disposable batch lease. The broker reloads actor policy per frame and the provider checks workspace cleanliness between restricted child processes.
+
+The controller overlaps [input verification](../../scripts/preflight.py) with final tool checks and wakes on the first completed dispatch. Read operations use deferred transactions on the current schema. Migration and claim updates still take the writer reservation.
 
 The [controller recovery checks](../../scripts/reliability.py) read broker records and resource charges without changing broker state. The dispatcher owns the queue, its exclusive lock and a heartbeat beside it. Admission waits run independently for each logical worker. See the [operator contract](../api/controller-v1.md) and [recovery decision](../adr/006-controller-recovery.md).
 

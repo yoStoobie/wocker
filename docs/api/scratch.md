@@ -4,6 +4,8 @@ Private evaluation on Linux x86-64 and Windows x64. Use the [controller](control
 
 ## Package a compatible suite
 
+Compile the [scratch fixture](../../tests/fixtures/scratch_cases.rs) with the SDK shim and run it through [the scratch runtime check](../../tests/scratch_runtime.py). The quota case needs the isolated scratch backend. The second case deliberately fails to exercise failure classification.
+
 The [Rust client](../../sdk/scratch.rs) supports directory creation, enumeration, file writes, reads, atomic rename and removal under the supplied temp root. Prefer an explicit import of titan_scratch::fs when authoring a workload. Rebuild existing compatible source with an explicit standard library alias only after reviewing its filesystem calls. The alias reexports standard modules and substitutes this limited filesystem client for std::fs. It does not adapt already compiled dependencies or arbitrary native binaries. Compile errors for unsupported calls should block admission. The following commands assume an existing private output directory and a reviewed standalone library.
 
 ```sh

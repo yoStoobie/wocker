@@ -6,9 +6,18 @@
 
 - Added fixed-image Linux batch Spaces with generation checks, replacement, teardown receipts and cleanup reconciliation.
 
+- Support direct single-file Node tests and line-table debug information for Cargo test sessions. Skip remaining probes after a worker fails a required tool check during Cargo dispatch.
+- Stop timed-out build steps and their process groups, isolate Node compilation caches and compare warm Cargo outputs against bounded in-memory snapshots.
 - Stage a pinned offline Cargo audit tool and RustSec snapshot, and create private Windows browser profile directories for approved jobs.
 - Verify pinned MSVC and Windows SDK files and test linking in the private build environment.
 - Admit approved Node jobs with pinned Node and pnpm probes, isolated copies of offline dependency caches and per-worker preflight diagnostics.
+- Check Node and Cargo against verified bytes, overlap warm Cargo checks, resolve Windows PowerShell and preserve Unix executable permissions.
+- Run reviewed locked Cargo test jobs through Rust and reuse verified build artifacts across separately admitted jobs in one local worker session.
+- Avoid hashing hard-linked Cargo outputs twice in one pass and reserve parallel readers for large inputs.
+
+- Reduce native dispatch overhead by reusing pinned compiler probe output during worker matching and loading sandbox dependencies only for execution.
+- Keep native brokers warm and let compatible test suites share a disposable lease with separate case selections and verified results.
+- Overlap native preflight checks, verify staged bytes through the original file handle and wake the scheduler on completion. Status and result reads no longer reserve a controller writer.
 
 - Match local jobs to authorized workers using live tool probes, resource requirements, availability and expiry. Registered build workers now need per-worker pins and controller ledger version two.
 
