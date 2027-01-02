@@ -8,6 +8,12 @@ Use the current operating system on an ordinary computer. Titan does not provisi
 
 Use only reviewed, digest-pinned payloads. A shared kernel and inherited host policy limit what Titan can promise. Never advertise a generic container, complete workstation, full filesystem volume or hostile multi-tenant boundary. Unsupported execution modes must fail closed.
 
+## Fixed executable images
+
+An opt-in Restricted Space uses a reviewed native executable as its image on Linux. The kernel, loader and libraries remain host dependencies. Qualify those independently. The broker serializes replacement with admission in SQLite. It uses a random owner-scoped Space ID and the ledger's increasing reservation ticket as the generation. Preserve all ledger rows. Never roll back a live ledger or reuse a restored copy with active handles.
+
+The trusted service launches a fresh provider over inherited private pipes per action. The provider checks the pending ledger record and operation and returns a single-use challenge bound to ticket, sequence and action. The broker removes the proof before recording evidence. This assumes trusted provider code and a private account. It does not authenticate remote workers. An uncertain destroy keeps its charge until a confirmed retry. Drain and reconcile all fixed leases before rolling back the broker, provider and sweeper together. Older brokers cannot enforce the new fields.
+
 ## Linux
 
 The batch launcher uses [Landlock](https://docs.kernel.org/userspace-api/landlock.html) ABI 3 or newer for file access, no-new-privileges, an x86-64 [seccomp filter](https://docs.kernel.org/userspace-api/seccomp_filter.html), lower scheduling priority and resource limits. The executable and dynamic loader need execute rights. System libraries are readable. Only one process runs. Network, process creation, input devices and display connections are outside the syscall allowlist. File metadata visibility and kernel attack surface still require review.

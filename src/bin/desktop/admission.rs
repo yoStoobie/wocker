@@ -77,6 +77,7 @@ pub(super) fn lookup(
         return Err("backpressure".into());
     }
     let mut lease = Lease {
+        binding: space::bind(tx, h, owner, actor, p, r)?,
         owner: owner.into(),
         controller: actor.into(),
         key: r.key.clone(),

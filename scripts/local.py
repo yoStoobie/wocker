@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -69,11 +70,40 @@ def stage(host, job, directory, filename="payload.exe"):
     return target
 
 
+def verify_lease(host,job):
+    db=sqlite3.connect(Path(host["db"]).resolve().as_uri()+"?mode=ro",uri=True)
+    try:
+        record,action=db.execute("SELECT record,(SELECT operation FROM transitions WHERE ticket=d.ticket ORDER BY id DESC LIMIT 1) FROM desktops d WHERE ticket=? AND state='pending'",(job["ticket"],)).fetchone()
+    finally:
+        db.close()
+    lease=json.loads(record)
+    if (any(job[k]!=v for k,v in lease.items()) or action!=job["action"] or
+        job["proof"][:3]!=[lease["ticket"],lease["seq"],action] or
+        host["root"]!=lease["binding"]["root"] or host["runtime"]!=lease["binding"]["runtime"]):
+        raise ValueError()
+    if action!="destroy":
+        actor=lease["controller"]
+        now=time.time()*1000
+        if (host["actors"].get(actor)!=lease["owner"] or now>=lease["expires"] or
+            now>=host.get("expires",{}).get(actor,lease["expires"]) or
+            lease["spec"]["fixed"]["digest"] not in host["allowed"][lease["owner"]]):
+            raise ValueError()
+
+
 def execute(job):
     host = json.loads(Path(job["config"]).read_text())
     if not re.fullmatch("titan-[a-f0-9]{24}",job["name"]):
         raise ValueError()
     root = Path(host["root"])
+    fixed=job["spec"].get("fixed")
+    if fixed:
+        verify_lease(host,job)
+        if sys.platform!="linux" or os.geteuid()==0:
+            return {"unsupported":True}
+        if job["action"]=="create" and subprocess.run(
+            [sys.executable,"-I",str(Path(__file__).with_name("native_linux.py")),"--qualify"],
+            capture_output=True,timeout=5).returncode:
+            return {"unsupported":True}
     if not root.is_absolute() or root.is_symlink():
         raise ValueError()
     root.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -90,6 +120,16 @@ def execute(job):
     if action=="create":
         folder.mkdir(mode=0o700)
         (folder/"state").write_bytes(b"")
+        if fixed:
+            stage(host,dict(job,build=fixed["digest"]),folder)
+    if fixed and action=="destroy":
+        if folder.is_symlink():
+            raise ValueError()
+        if folder.exists():
+            (folder/"payload.exe").unlink(missing_ok=True)
+            (folder/"state").unlink(missing_ok=True)
+            folder.rmdir()
+        return {"ok":True}
     if folder.is_symlink() or not (folder/"state").is_file():
         raise RuntimeError()
     state = folder/"state"
@@ -97,7 +137,7 @@ def execute(job):
         return {"ok":True,"interactive":False,"gpu":False,"backend":"appcontainer" if os.name=="nt" else "landlock"}
     if action=="run":
         start = time.monotonic()
-        names=host.get("suites",{}).get(job["build"])
+        names=None if fixed else host.get("suites",{}).get(job["build"])
         target=job.get("input","")
         if target and not names:
             raise ValueError()
@@ -114,7 +154,16 @@ def execute(job):
                 space=scratch.Space(folder/"scratch",params["scratchMiB"])
         args,expected=preflight.arguments(names,target) if names else ([],[])
         times=[] if names else None
-        exe = stage(host,job,folder)
+        if fixed:
+            exe=folder/"payload.exe"
+            if job["build"]!=fixed["digest"] or exe.is_symlink():
+                raise ValueError()
+            with exe.open("rb") as file:
+                if hashlib.file_digest(file,"sha256").hexdigest()!=job["build"]:
+                    raise ValueError()
+            verify_lease(host,job)
+        else:
+            exe = stage(host,job,folder)
         try:
             launch = linux_run
             if os.name=="nt":
@@ -130,7 +179,8 @@ def execute(job):
                     if space:
                         space.probe.unlink()
         finally:
-            exe.unlink()
+            if not fixed:
+                exe.unlink()
         if len(data)>(32768 if names else 8192) or b"\0" in data:
             code,data=125,b""
         text=data.decode("utf8",errors="replace")
@@ -176,4 +226,8 @@ def execute(job):
 
 
 if __name__=="__main__":
-    print(json.dumps(execute(json.load(sys.stdin))))
+    job=json.load(sys.stdin)
+    reply=execute(job)
+    if job.get("binding"):
+        reply["proof"]=job["proof"]
+    print(json.dumps(reply))

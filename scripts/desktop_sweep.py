@@ -26,8 +26,11 @@ def sweep(binary, config):
             op = "poll"
         else:
             continue
+        request=dict(op=op,key=lease["key"])
+        if lease.get("binding"):
+            request.update(space=lease["binding"]["id"],generation=lease["ticket"])
         process = subprocess.run([binary, config, lease["controller"]], text=True, capture_output=True,
-                                 input=json.dumps(dict(op=op,key=lease["key"])), timeout=2400)
+                                 input=json.dumps(request), timeout=2400)
         if process.returncode:
             failed = True
     return int(failed)
