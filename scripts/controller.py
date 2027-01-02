@@ -13,6 +13,7 @@ import uuid
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import build_tools
 import observation
+import full_job
 import preflight
 import reliability
 import routing
@@ -86,6 +87,8 @@ def request(binary,config,actor,packet,run=None):
         return {"error":"invalid"}
     if op=="work.observe" and run is None:
         return observation.inspect(host,actor,owner,packet,now())
+    if op in ("work.job","work.job-preflight"):
+        return full_job.submit(config,host,actor,owner,packet,ledger)
     if op=="work.build-preflight":
         if "workers" in host["controller"]:
             return routing.build(config,host,actor,owner,packet,run,ledger)

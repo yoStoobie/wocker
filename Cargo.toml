@@ -15,6 +15,10 @@ path = "src/main.rs"
 name = "titan-desktop"
 path = "src/bin/desktop/main.rs"
 
+[[bin]]
+name = "titan-deny"
+path = "src/bin/deny.rs"
+
 [dependencies]
 rusqlite = { version = "=0.44.0", features = ["bundled"] }
 serde = { version = "=1.0.230", features = ["derive"] }

@@ -35,6 +35,58 @@ The [build probes](../../scripts/build_tools.py) use an empty working directory,
 
 A blocked report carries scope build_worker, reason build_environment, required versions and per-tool status. For missing, provision an approved pin. For incompatible, reconcile the required and actual version. For unverified, check identities or prerequisites. For broken, inspect the reviewed executable and its runtime dependencies on the worker. Invalid declarations and unauthorized actors fail before probing. Raw output and host paths stay private. Treat this as setup evidence only. The restricted child gets no compiler access.
 
+## Approved Node jobs
+
+The authenticated service accepts these two frames. A recipe grants every active actor of the configured owner permission to run its fixed steps. Keep each recipe in a dedicated trust domain.
+
+```json
+{"op":"work.job-preflight","key":"run17","recipe":"verify"}
+{"op":"work.job","key":"run17","recipe":"verify"}
+```
+
+Add the following fields to a private worker policy. Replace the example paths, versions and digest placeholders. Set the owner's minimum tools in buildTools and configure a matching batch worker with these pins under controller.workers.
+
+```json
+{
+  "jobCache":"/private/cache",
+  "jobs":{"project1/bot1":{"verify":{
+    "source":{"path":"/approved/source.zip","sha256":"SOURCE_SHA256"},
+    "cache":{"path":"/approved/deps.zip","sha256":"SEED_SHA256"},
+    "locks":{"pnpm-lock.yaml":"EXTRACTED_FILE_SHA256"},
+    "tools":{"node":"24.22.0","pnpm":"11.28.10"},
+    "steps":[["tools/verify.mjs","--check"]],
+    "memoryMiB":2048,"diskMiB":8192,"timeoutSeconds":600
+  }}}
+}
+```
+
+```json
+{"pins":{
+  "node":{"path":"/approved/bin/node","sha256":"BINARY_SHA256"},
+  "pnpm":{"path":"/approved/pm.zip","sha256":"ARCHIVE_SHA256"}
+}}
+```
+
+The approved manager ZIP contains bin/pnpm.mjs and its complete reviewed runtime. Include node whenever requesting pnpm. Version probes use the pinned Node executable. Source ZIP paths start at the project root. Declare every relevant lock and pin the reviewed source, including packageManager and script arguments. Use a private absolute cache directory and a reviewed ZIP seed with cargo/ for CARGO_HOME and pnpm/ for the pnpm store. Supply a seed even for an empty store. Each cache entry binds the owner, platform, architecture, locks, tools, executable hashes and seed. Cold jobs publish verified bytes atomically. Hits recheck integrity and each job receives a disposable copy. Changes never flow back. Rotate seeds and prune retired entries offline. Limit each ZIP to 512 MiB compressed, 1 GiB expanded and 50,000 entries.
+
+For a Rust build declare rustc and rust-std and add `"linkProbe":true` to the recipe. The worker links a fixed program with the same environment and never runs it. For linker_missing provision the target linker in the supervised environment. For link_failed check SDK libraries and for link_unverified check the compiler and timeout. For a pnpm installation add `"pnpmStore":true` and declare `"cacheFiles":["pnpm/v11/index.db"]` plus any mandatory store-relative paths under the seed root. For pnpm_store_empty provide a reviewed store containing files under the versioned files directory. For cache_file_missing rebuild the reviewed seed to include the named policy inputs. Both probes are optional for jobs that need only the version checks.
+
+On a Windows x64 worker an optional recipe field `msvc` selects the installed C++ toolchain. Set `vc` to the absolute versioned MSVC directory above bin, `kits` to the absolute Windows Kits directory above Lib and `version` to the exact four-part SDK release. Supply SHA-256 values in `bin` for link.exe, cl.exe and lib.exe under bin/Hostx64/x64. Set `kernel` to the SDK um/x64/kernel32.lib digest and `ucrt` to the SDK ucrt/x64/ucrt.lib digest. Protect the entire installation including headers, supporting DLLs and libraries. These checks cover selected files. Provision the same installation on every eligible worker or restrict the recipe by capability.
+
+For a Windows browser smoke job require the scheduler's desktop capability and a worker approved for browser execution. Set the recipe’s `browser` to the absolute path and SHA-256 pin of the reviewed Edge executable using the same path and sha256 fields as Node. Titan sets VEGA_SMOKE_BROWSER and creates AppData/Local, AppData/Roaming and tmp inside the disposable home. Give each launch a fresh private browser profile. A browser_unverified response requires checking the installed executable against operator policy. File verification alone does not establish DevTools readiness.
+
+For offline Rust audits require cargo and cargo-deny in the tool map. Use the plugin pin on the worker and a recipe `denyShim` with path and sha256 for the target build of [titan-deny](../../src/bin/deny.rs). On Windows supply the approved git.exe path and sha256 as `git`. Linux uses the worker’s /usr/bin/git. Titan reads the advisory commit before execution and disables system and global Git configuration. A git_unverified response requires checking the Windows pin. For advisory_git check local Git availability and the repository objects. Supply the full RustSec main commit as `advisoryRevision`. The reviewed seed under cargo/advisory-dbs/advisory-db-3157b0e258782691 must contain the matching Git checkout, local main ref and advisory files. Do not copy authentication, hooks or operator configuration. Preserve the genuine commit and refresh the database before its staleness limit. Include all registry archives and sparse index entries for every workspace lock, including separate shell manifests.
+
+The private bin directory stages the verified plugin under a distinct name and the adapter as cargo-deny. The adapter permits version queries and `cargo deny --locked check` only. It adds --offline and returns the checker’s exit status. An advisory_database rejection means the revision or snapshot is unavailable. For deny_unverified check the adapter pin. For deny_probe verify plugin compatibility and Cargo resolution. The real check still enforces the upstream project’s policy. Policy failures stop execution.
+
+For MSVC the worker verifies the SDK pins, builds private PATH, LIB and INCLUDE values and links the Rust probe before launch. For sdk_unverified check the architecture, paths, headers and pinned versions. No developer shell, profile scripts or inherited compiler settings are required. Toolchain policy changes invalidate the cache key.
+
+Prepare platform-specific pnpm stores separately on a trusted builder. Use the pinned manager against the reviewed package manifest and frozen lock with lifecycle scripts disabled. Verify the store index against the lock integrities and check the content files before publishing. Include the versioned package index and files under pnpm/ alongside cargo/ in the private ZIP. Set PNPM_CONFIG_CACHE_DIR to the extracted metadata/ subtree. Preserve both abbreviated and full registry records in their original versioned directory structure. Exclude the builder’s lockfile verification receipt so a clean job evaluates the policy itself. Pin the entire seed and require the necessary mirror paths in cacheFiles. ERR_PNPM_NO_OFFLINE_META indicates an incomplete mirror even when every package file is present. Keep credentials, generated links, project data and node_modules out of the seed. Validate an offline frozen install on each target.
+
+Preflight validates tools, source, entries, lock bytes and cache without running the verifier. It cannot prove the store contains every dependency. A blocked worker returns diagnostics with the required version and corrective action. For source_integrity or cache_integrity restore the approved archive or remove a corrupt cached copy while idle. For source_archive or cache_archive inspect entry names, size and format. For lock_mismatch or entry_missing check the approved revision. Only job submission publishes a cache and claims execution. A zero-start rejection releases the key. A failed step stops the sequence. Duplicate terminal requests return state only. Record the first response privately.
+
+This synchronous path runs reviewed build code with worker privileges. Use an isolated, supervised disposable worker without secrets, with external network, disk, CPU and process-tree controls. Keep tools, policy, artifacts and cache operator-owned. Offline package settings do not sandbox scripts. Review every transitive tool, shell invocation and package script. Do not delegate arbitrary repository builds or expose this endpoint publicly. Apply an outer worker timeout and reconcile interrupted claims before reuse.
+
 ## Matching local workers
 
 With a controller worker registry, put the reviewed `pins` map shown above on each worker that provides those tools. The owner requirements remain in buildTools. Worker profiles without pins provide no tools. Global pins apply only to the older local build callback without a worker registry. Existing installations using global pins and a registry must configure per-worker pins before enabling this version. An optional worker `owners` list restricts eligible project and principal pairs. Omit it to use the existing broker authorizations. Only authorized workers are considered.

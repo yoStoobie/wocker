@@ -6,6 +6,10 @@
 
 - Added fixed-image Linux batch Spaces with generation checks, replacement, teardown receipts and cleanup reconciliation.
 
+- Stage a pinned offline Cargo audit tool and RustSec snapshot, and create private Windows browser profile directories for approved jobs.
+- Verify pinned MSVC and Windows SDK files and test linking in the private build environment.
+- Admit approved Node jobs with pinned Node and pnpm probes, isolated copies of offline dependency caches and per-worker preflight diagnostics.
+
 - Match local jobs to authorized workers using live tool probes, resource requirements, availability and expiry. Registered build workers now need per-worker pins and controller ledger version two.
 
 - Added owner-scoped build preflight for pinned Cargo, Rust, the host standard library and cargo-deny.
