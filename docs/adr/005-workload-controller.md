@@ -1,5 +1,7 @@
 # ADR 005 · Opt-in local workload routing
 
+Build workers accept owner-scoped recipe identifiers. An operator approves source bytes, command arguments and offline dependencies together. Keep native sandbox leases separate from trusted builds. Publish only immutable cache seeds and throw away each writable copy.
+
 Pending maintainer review.
 
 Keep QA observations in a separate enrollment map. The worker can compare a scheduler attempt against an expiring inventory snapshot without opening a ledger or entering local admission. A proposed lease key names the immutable inputs and qualification. It grants no execution authority. See [QA observation](../api/worker-v1.md#qa-observation).

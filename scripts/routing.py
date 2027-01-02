@@ -33,6 +33,7 @@ def available(worker):
 
 def select(host,owner,plan,taken,items=(),only=None,dispatch=False):
     statuses={}
+    diagnostics={}
     policy=host.get("buildTools",{})
     for name,worker in host["controller"]["workers"].items():
         if only and name!=only or owner not in worker.get("owners",[owner]):
@@ -62,6 +63,7 @@ def select(host,owner,plan,taken,items=(),only=None,dispatch=False):
             if "error" in report:
                 return report,{}
             if report["state"]!="ready":
+                diagnostics[name]=report["tools"]
                 statuses[name]=next(x["status"] for x in report["tools"] if x["status"]!="ready")
                 continue
         status=available(worker) or ("busy" if name in taken or len(taken)>=host["slots"] else "ready")
@@ -69,13 +71,13 @@ def select(host,owner,plan,taken,items=(),only=None,dispatch=False):
         if status=="ready":
             return dict(report,state="ready",worker=name,workers=statuses),paths
     reason=next((s for s in ("busy","stale","missing","incompatible","broken","unverified","resources") if s in statuses.values()),"unsupported")
-    return dict(state="blocked",reason=reason,workers=statuses),{}
+    return dict(state="blocked",reason=reason,workers=statuses,diagnostics=diagnostics),{}
 
 
-def build(config,host,actor,owner,packet,run,ledger):
+def build(config,host,actor,owner,packet,run,ledger,identity=None):
     if set(packet)-{"op","key","tools","requires","memoryMiB","diskMiB"} or not valid(packet) or "tools" not in packet:
         return {"error":"invalid"}
-    spec=json.dumps(packet,sort_keys=True)
+    spec=json.dumps([packet,identity] if identity else packet,sort_keys=True)
     def duplicate(db):
         prior=db.execute("SELECT * FROM build_claims WHERE owner=? AND key=?",(owner,packet["key"])).fetchone()
         if prior:
@@ -100,6 +102,13 @@ def build(config,host,actor,owner,packet,run,ledger):
             return dict(state="blocked",reason="stale")
         db.execute("INSERT INTO build_claims VALUES(?,?,?,?,?,'uncertain')",(owner,actor,packet["key"],spec,worker))
     report["output"]=run(paths)
+    state="completed"
+    if identity:
+        state=report["state"]=report["output"]["state"]
+        report["reason"]=report["output"].get("reason")
     with ledger(host) as db:
-        db.execute("UPDATE build_claims SET state='completed' WHERE owner=? AND key=?",(owner,packet["key"]))
+        if state=="blocked":
+            db.execute("DELETE FROM build_claims WHERE owner=? AND key=?",(owner,packet["key"]))
+        else:
+            db.execute("UPDATE build_claims SET state=? WHERE owner=? AND key=?",(state,owner,packet["key"]))
     return report
