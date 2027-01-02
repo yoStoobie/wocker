@@ -111,6 +111,61 @@ Preflight validates tools, source, entries, lock bytes and cache without running
 
 This synchronous path runs reviewed build code with worker privileges. Use an isolated, supervised disposable worker without secrets, with external network, disk, CPU and process-tree controls. Keep tools, policy, artifacts and cache operator-owned. Offline package settings do not sandbox scripts. Review every transitive tool, shell invocation and package script. Do not delegate arbitrary repository builds or expose this endpoint publicly. Apply an outer worker timeout and reconcile interrupted claims before reuse.
 
+## Optional Rust test reuse
+
+Run [rust_cache.py](../../scripts/rust_cache.py) as the trusted build worker with the same private configuration and fixed actor as the controller. Both flags default off. Add a reviewed recipe for the owner to enable the command. Require pinned cargo, rustc and rust-std as above. Use a clean immutable source export containing Cargo.lock, excluding target, version control data, credentials and links. Build only trusted, reviewed standalone tests. Cargo executes build scripts on this worker. Never point this command at arbitrary submitted workspaces.
+
+```json
+{
+  "rustTests": {
+    "project1/bot1": {
+      "source": "/private/snapshot",
+      "package": "demo",
+      "target": "x86_64-unknown-linux-gnu",
+      "image": "linux-sdk-1",
+      "env": {"PATH":"/usr/bin","CARGO_HOME":"/private/offline-cargo","HOME":"/private/home"},
+      "binaries": "/fleet/reviewed/project1/binaries",
+      "dependencies": "/private/project1/targets"
+    }
+  }
+}
+```
+
+```sh
+python scripts/rust_cache.py /private/controller.json primary --binaries --dependencies
+```
+
+The upstream QA recipe runs this step on each compatible machine before submitting tests. Omit either flag independently or both for a cold build. Use absolute paths outside the snapshot and prepopulate the offline Cargo home. Supply the complete reviewed environment including SDK and system paths on Windows. Set optional test to one named integration test (default library), features to a list of Cargo features, and timeoutSeconds to override 900. Use the same immutable image identifier only for equivalent SDKs, Cargo configuration, native dependencies and CPU baselines. Change it whenever an external input changes. Exclude builds depending on machine state, private paths or external source trees.
+
+Mount binaries on shared storage supporting atomic directory creation and same-volume rename. Restrict writes to mutually trusted builders for this owner and reads to authorized workers. Keep dependencies on private worker storage. Configure filesystem quotas for both. On a miss Cargo builds with frozen inputs. A hit installs the verified executable into the existing local store without running Cargo test. The result includes digest and binary (off, hit or miss). On compilation freshArtifacts counts Cargo artifacts reported fresh. The command never grants execution. Review and authorize the digest and suite separately, then submit cases as below.
+
+Retry busy later. Quarantine entries that fail integrity or permission checks. POSIX artifacts require execute access and must have both set-ID bits clear. Windows staging requires a readable regular file without reparse points. The execution policy and Windows ACLs still govern launch. After timeout or interruption reconcile the worker, processes and ledger before manually clearing abandoned lock directories. Drain writers and readers before operator-approved eviction. See [cache ownership](../adr/009-rust-cache.md).
+
+### Windows QA fleet recipe
+
+The [submitter](../../scripts/qa_rust.py) uses the QA controller's authenticated artifact storage. It needs the local QA CLI, a bound Lyra checkout, Python 3.11 or newer and a Windows x64 worker with Rust installed via rustup. The [worker](../../scripts/qa_rust_worker.py) verifies the actual tool executables through the build gate. Use only reviewed source, pins and test binaries in a trusted QA project. This recipe runs under the QA job account. It does not submit a Titan lease or modify broker permissions.
+
+Save a private recipe under artifacts. Replace the placeholders with reviewed hashes of the real compiler and Cargo for the selected SDK. The source must be a separate, self-contained, offline Cargo export with Cargo.lock, with all dependencies vendored or local. Select a stable scope for each mutually trusted group. The command stages a temporary copy of the entire export and any imported executable in the checkout during QA snapshot creation. Keep credentials and private machine data out of the export. Avoid concurrent Git or snapshot operations during submission.
+
+```json
+{
+  "source": "artifacts/approved-source",
+  "scope": "qa-reviewed",
+  "version": "1.90.0",
+  "pins": {"cargo":"CARGO_SHA256","rustc":"RUSTC_SHA256"},
+  "plan": {"package":"demo","target":"x86_64-pc-windows-msvc","image":"msvc-sdk-1"}
+}
+```
+
+```sh
+python scripts/qa_rust.py artifacts/recipe.json --ticket KEY --worker BUILDER --binaries --dependencies
+python scripts/qa_rust.py artifacts/recipe.json --ticket KEY --worker RECEIVER --binaries --reuse REQUEST --digest SHA256
+```
+
+Each invocation prints a QA request ID. Wait for the producer to pass before distributing its request and reviewed SHA-256. The controller stores the chunked output under its normal evidence retention policy. The submitting client retrieves and verifies it and sends it in the consumer snapshot. A missing or incompatible import fails without compiling. Only add --run to the consumer for an explicitly approved standalone test in a trusted QA job. Omitting --reuse with --binaries produces a new artifact. Schedule one producer per input. Independent submissions do not automatically discover prior outputs.
+
+Omit --binaries to skip publication and import. Omit --dependencies to skip persistent Cargo targets. Worker affinity matters for dependency reuse. The job reports compileMs for Cargo and prepareMs for build admission, hashing, compilation or import and local staging. Neither includes queuing, client transfer, QA setup, evidence upload or test execution.
+
 ## Matching local workers
 
 With a controller worker registry, put the reviewed `pins` map shown above on each worker that provides those tools. The owner requirements remain in buildTools. Worker profiles without pins provide no tools. Global pins apply only to the older local build callback without a worker registry. Existing installations using global pins and a registry must configure per-worker pins before enabling this version. An optional worker `owners` list restricts eligible project and principal pairs. Omit it to use the existing broker authorizations. Only authorized workers are considered.

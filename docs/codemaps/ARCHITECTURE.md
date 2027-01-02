@@ -20,6 +20,10 @@ The [controller](../../scripts/controller.py) owns a broker pipe per active exec
 
 The controller overlaps [input verification](../../scripts/preflight.py) with final tool checks and wakes on the first completed dispatch. Read operations use deferred transactions on the current schema. Migration and claim updates still take the writer reservation.
 
+The [QA recipe](../../scripts/qa_rust.py) transports a pinned test executable between Windows workers through controller evidence and a verified consumer snapshot. The [worker entry point](../../scripts/qa_rust_worker.py) uses the same build gate as local Rust preparation.
+
+The trusted QA launcher invokes [Rust preparation](../../scripts/rust_cache.py) through the controller build gate. It publishes immutable executables on shared storage and stages verified copies into the local digest store. [ADR 009](../adr/009-rust-cache.md) separates private Cargo state from fleet reads.
+
 The [controller recovery checks](../../scripts/reliability.py) read broker records and resource charges without changing broker state. The dispatcher owns the queue, its exclusive lock and a heartbeat beside it. Admission waits run independently for each logical worker. See the [operator contract](../api/controller-v1.md) and [recovery decision](../adr/006-controller-recovery.md).
 
 The [standalone service](../../scripts/service.py), [Home projection](../../scripts/home.py) and [worker](../../scripts/desktop_worker.py) use the [local broker](../../src/bin/desktop/main.rs). The [admission transaction](../../src/bin/desktop/admission.rs) binds each attempt to a stable project and principal, charges quotas and persists intent before calling the [driver](../../src/bin/desktop/driver.rs). The [ledger](../../migrations/desktop/0001.sql) and [workspace index](../../migrations/desktop/0002.sql) preserve evidence and ownership between runs.
