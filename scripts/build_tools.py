@@ -11,7 +11,7 @@ import tempfile
 import time
 import zipfile
 
-names={"rustc","rust-std","cargo","cargo-deny","node","pnpm"}
+names={"rustc","rust-std","cargo","cargo-deny","node","pnpm","sccache"}
 
 
 def unpack(data,dest):
@@ -98,6 +98,7 @@ def inspect(policy,owner,packet,matching=False,fail_fast=False):
     needs=packet.get("tools")
     if (set(packet)!={"op","key","tools"} or not isinstance(needs,dict) or
         not set(base)<=needs.keys()<=names or
+        ("sccache" in needs and ("sccache" not in base or not {"rustc","cargo"}<=needs.keys())) or
         ("cargo-deny" in needs and "cargo" not in needs) or
         ("pnpm" in needs and "node" not in needs) or
         ("rust-std" in needs and "rustc" not in needs) or
@@ -108,7 +109,7 @@ def inspect(policy,owner,packet,matching=False,fail_fast=False):
     reuse=matching and not {"cargo-deny","pnpm"} & needs.keys()
     with nullcontext() if reuse else tempfile.TemporaryDirectory() as d:
         root=None if reuse else Path(d)
-        for name in ("cargo","rustc","rust-std","cargo-deny","node","pnpm"):
+        for name in ("cargo","rustc","rust-std","cargo-deny","node","pnpm","sccache"):
             if (matching or fail_fast) and results and results[-1]["status"]!="ready":
                 break
             if name not in needs:
