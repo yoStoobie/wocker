@@ -1,5 +1,7 @@
 # Titan architecture
 
+The [Space binding](../../src/bin/desktop/space.rs) checks fixed batch policy, ownership and generations inside broker transactions. The [driver](../../src/bin/desktop/driver.rs) checks the private reply from the [native provider](../../scripts/local.py). The [sweeper](../../scripts/desktop_sweep.py) carries the handle through polling and expiry.
+
 The [QA observer](../../scripts/observation.py) evaluates one explicitly enrolled candidate through the private service. Its inventory is separate from the dispatch registry. It returns advisory readiness and a proposed lease key without opening either ledger.
 
 The [controller recovery checks](../../scripts/reliability.py) read broker records and resource charges without changing broker state. The dispatcher owns the queue, its exclusive lock and a heartbeat beside it. Admission waits run independently for each logical worker. See the [operator contract](../api/controller-v1.md) and [recovery decision](../adr/006-controller-recovery.md).

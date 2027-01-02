@@ -39,3 +39,31 @@ with tempfile.TemporaryDirectory() as directory:
     assert request("peer",op="status",key="two")["state"]=="quarantine"
     assert request("agent",op="acquire",key="again",profile="local")["state"]=="queued"
     print("Service principal, expiry, handoff, restart, quarantine and reassignment passed")
+
+    digest="a"*64
+    runtime=base/"provider.py"
+    runtime.write_text("""import json,sys
+from pathlib import Path
+job=json.load(sys.stdin)
+saved=Path(__file__).with_suffix(".proof")
+if job["action"]=="create":
+    saved.write_text(json.dumps(job["proof"]))
+print(json.dumps(dict(ok=True,proof=json.loads(saved.read_text()))))
+""")
+    policy.update(db=str(base/"fixed.db"),runtime=str(runtime),allowed={"p/1":[digest]})
+    policy["profiles"]["fixed"]=dict(policy["profiles"]["local"],
+        fixed=dict(os="linux",isolation="landlock",digest=digest))
+    config.write_text(json.dumps(policy))
+    opened=request("agent",op="acquire",key="bound",profile="fixed")
+    if sys.platform=="linux":
+        assert opened["state"]=="ready" and "proof" not in opened["reply"]
+        handle=opened["receipt"]
+        result=request("agent",op="run",key="bound",space=handle["space"],
+                       generation=handle["generation"],sequence=1,digest=digest)
+        assert result=={"error":"quarantine"},result
+        with sqlite3.connect(policy["db"]) as db:
+            rows=db.execute("SELECT payload FROM evidence").fetchall()
+            assert len(rows)==1 and "proof" not in json.loads(rows[0][0])
+        print("Replayed provider response rejected and proof excluded from evidence")
+    else:
+        assert opened=={"error":"unsupported"} and not runtime.with_suffix(".proof").exists()

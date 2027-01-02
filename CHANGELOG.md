@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Added fixed-image Linux batch Spaces with generation checks, replacement, teardown receipts and cleanup reconciliation.
+
 - Match local jobs to authorized workers using live tool probes, resource requirements, availability and expiry. Registered build workers now need per-worker pins and controller ledger version two.
 
 - Added owner-scoped build preflight for pinned Cargo, Rust, the host standard library and cargo-deny.

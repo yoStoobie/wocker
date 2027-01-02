@@ -10,6 +10,7 @@ use std::{
 
 mod admission;
 mod driver;
+mod space;
 use admission::*;
 use driver::driver;
 
@@ -17,6 +18,8 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Deserialize)]
 struct Host {
+    #[serde(default)]
+    root: String,
     db: String,
     runtime: String,
     node: String,
@@ -37,6 +40,8 @@ struct Host {
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 struct Profile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fixed: Option<space::Image>,
     mode: String,
     #[serde(default)]
     gpu: bool,
@@ -49,6 +54,8 @@ struct Profile {
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct Request {
+    space: String,
+    generation: Option<i64>,
     op: String,
     key: String,
     profile: String,
@@ -60,6 +67,8 @@ struct Request {
 
 #[derive(Serialize, Deserialize)]
 struct Lease {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    binding: Option<space::Binding>,
     owner: String,
     key: String,
     controller: String,
@@ -141,6 +150,7 @@ fn run() -> Result<Value> {
         return Err("schema".into());
     }
     let mut l = lookup(&tx, &host, owner, actor, &r)?;
+    space::authorize(&tx, &host, actor, &l, &r)?;
     let mut action = "";
     let mut next = "ready";
     let mut reply = Value::Null;
@@ -151,11 +161,21 @@ fn run() -> Result<Value> {
     if op != "status" && op != "expire" && actor != &l.controller {
         return Err("controller".into());
     }
-    if expired && !matches!(op, "status" | "expire" | "export" | "release" | "stop") {
+    if expired
+        && !matches!(
+            op,
+            "status" | "expire" | "export" | "release" | "stop" | "reconcile"
+        )
+    {
         return Err("expired".into());
     }
     match op {
         "status" => (),
+        "reconcile"
+            if l.state == "quarantine" && l.binding.as_ref().is_some_and(|b| b.destroying) =>
+        {
+            (action, next) = ("destroy", "released");
+        }
         "heartbeat" if ready => {
             l.expires = now() + host.ttl * 1000;
         }
@@ -243,6 +263,9 @@ fn run() -> Result<Value> {
         _ => return Err("state".into()),
     }
     if !action.is_empty() {
+        if let Some(binding) = &mut l.binding {
+            binding.destroying = action == "destroy";
+        }
         l.seq = l.seq.checked_add(1).ok_or("sequence")?;
         l.state = "pending".into();
         l.started = now();
@@ -294,10 +317,12 @@ fn run() -> Result<Value> {
         }
         tx.commit()?;
     }
-    Ok(
-        json!({"state":l.state,"ticket":l.ticket,"expires":l.expires,"sequence":l.seq,"chargeMiB":l.charge,
-        "queueMs":l.queue_ms,"reply":reply}),
-    )
+    let mut response = json!({"state":l.state,"ticket":l.ticket,"expires":l.expires,"sequence":l.seq,"chargeMiB":l.charge,
+        "queueMs":l.queue_ms,"reply":reply});
+    if let Some(receipt) = space::receipt(&l) {
+        response["receipt"] = receipt;
+    }
+    Ok(response)
 }
 
 fn main() {

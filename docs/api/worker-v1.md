@@ -2,6 +2,15 @@
 
 The trusted launcher fixes the account, actor name, policy and binary. [The service](../../scripts/service.py) reads newline-delimited JSON over a private standard input pipe. The service checks the current policy. Execution operations invoke the Rust broker. Optional work operations use the [workload controller](controller-v1.md). The actor comes from the launcher. A request cannot select an identity, driver, path or command. Never expose the raw process to an untrusted caller. The synchronous endpoint serves one actor. Use independent service processes sharing the same SQLite database for concurrent callers.
 
+## Disposable Spaces
+
+On a qualified non-root Linux x86-64 host, add a dedicated batch profile with a `fixed` object. Set `os` to `linux`, `isolation` to `landlock` and `digest` to the lowercase SHA-256 of one reviewed executable in the owner's allowlist and private store. Use the [native provider](../../scripts/local.py) with the [host prerequisites](../hosts.md). Keep the root, ledger, runtime and actor mapping stable. No VM or container daemon is needed.
+
+1. Send `{"op":"acquire","key":"build-01","profile":"fixed"}`. Omit volumes. Keep the returned receipt. Its only fields are `space`, `generation`, `os`, `image` (the digest) and `teardown`. Treat the generation as opaque. The enclosing response can contain private workload output.
+2. Include the returned `space` and `generation` with that key on every following operation. Poll while queued. Once ready, use `run` with the current sequence and the exact digest. Arguments, handoff, other images and persistent storage are unavailable. Export before release or cancel to discard. A heartbeat extends a ready lease. Run the [sweeper](../../scripts/desktop_sweep.py) periodically for expiry.
+3. Check teardown via status. `pending` means cleanup has not been confirmed. `confirmed` means the provider reported removal. `unprovisioned` means no sandbox was allocated. `held` retains capacity. For a quarantined destroy, investigate unexpected contents and retry with `reconcile` using the same handle. The provider removes only its own known files. Other uncertain actions require operator investigation.
+4. After release, acquire with a fresh key, the same profile and the previous Space and generation. Only the current controller can replace it. Use the returned generation from then on. An identical acquisition retry uses the original request fields. Replacing compute does not copy data.
+
 ## Standalone
 
 ```json

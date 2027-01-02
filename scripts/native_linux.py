@@ -61,6 +61,9 @@ if __name__ == "__main__":
     if parent==1 or os.getppid()!=parent or os.geteuid()==0:
         raise RuntimeError("unprivileged supervisor required")
     executable = sys.argv[1]
+    if executable=="--qualify":
+        restrict(sys.executable)
+        os._exit(0)
     memory = int(sys.argv[2])*1048576
     for key, limit in [(resource.RLIMIT_AS,memory),(resource.RLIMIT_CORE,0),
                        (resource.RLIMIT_FSIZE,0),(resource.RLIMIT_CPU,10),(resource.RLIMIT_NOFILE,32)]:
