@@ -166,6 +166,49 @@ Each invocation prints a QA request ID. Wait for the producer to pass before dis
 
 Omit --binaries to skip publication and import. Omit --dependencies to skip persistent Cargo targets. Worker affinity matters for dependency reuse. The job reports compileMs for Cargo and prepareMs for build admission, hashing, compilation or import and local staging. Neither includes queuing, client transfer, QA setup, evidence upload or test execution.
 
+## Windows Rust fleet
+
+Run [windows_rust.py](../../scripts/windows_rust.py) from a trusted operator account. Its input is a private host policy containing administrator-owned commands. Do not accept policies or commands from a guest. Use a dedicated Windows QA guest per concurrent job with a signed-in desktop for UI work.
+
+```text
+python -I scripts/windows_rust.py CONFIG ACTOR WORKER UNIQUE_KEY CHECKOUT TICKET GIT_TREE BASE
+python -I scripts/windows_rust.py CONFIG ACTOR auto KEY REPO TICKET TREE BASE --alongside KEY2 REPO2 TICKET2 TREE2 BASE2 --wait-seconds 900
+```
+
+With outputRoot enabled, set estimates for each permitted worker to measured warm and cold durations plus a busy penalty, all in seconds. Use auto for the lowest estimated finish time. Titan checks fleet eligibility, preflight admission and the presence of the exact tree's compiler-specific deps directory. The busy penalty is an operator estimate. The QA controller still enforces final placement and availability can change during planning.
+
+Use --alongside to minimize the longer of two estimates on distinct idle workers. Titan reads QA host limits and conservatively counts each active attempt against the host. Selecting two guests on one host requires two available slots. Capacity can change before placement. Set --wait-seconds to poll when there are too few eligible workers. Measure from schedulingStarted to capture this wait. Each job has its own claim and QA request. A failed submission does not cancel its sibling. Select an explicit worker for --sync or --uncached.
+
+Set the worker name as a unique capability in its registered batch profile's worker entry. Authorize cargo, rustc, rust-std and sccache in the owner's buildTools policy. Register local tool pins for admission and install matching versions and digests on the guests. The controller checks the repository binding, clean checkout and expected Git tree. Reserve a fresh key per attempt and keep the checkout immutable through submission.
+
+The private windowsRust map selects a profile by owner. Specify projectId, a unique stable workspace key shared across that project's workers, toolchain, client executable path, dedicated port, qaCli path and a fleet job template with name, requirements, timeoutSeconds, resources and any outputManifest. Set verify to the project's PowerShell verifier and optional preflight to its prerequisite checks. Explicitly check each native exit code before continuing to another step. Set freshTarget with workspaceRoot for benchmark isolation only. This archives a prior target in the dedicated workspace and requires capacity for it. Normal jobs retain the worker's private Cargo output.
+
+Set snapshot.publisher and snapshot.destinations[worker] to pinned SSH aliases or user@alias entries in snapshot.sshConfig. Use Windows PowerShell SSH hosts with private paths. Point snapshot.source to a frozen disk cache with no active writer. Set snapshot.directory to a private destination prefix, separate per trust domain. The [snapshot helper](../../scripts/rust_snapshot.py) verifies snapshot.sha256 over sorted relative paths and file hashes. Each line contains a backslash-separated relative path, one space and uppercase SHA-256. Join lines with a vertical bar and hash the UTF-8 bytes without a trailing delimiter. Approve that digest independently before distribution. Only the publisher can supply a missing generation.
+
+Use --sync to pre-stage and verify a replica without submitting a fleet job. Normal execution automatically performs this check. Use --uncached for a measured control. A missing, modified or unapproved snapshot blocks cached execution. Retain failed staging directories for inspection. The operator manages seed creation, approval and retirement. A completed claim alone does not prove that a job passed. Check the fleet outcome and returned tree.
+
+For automatic refresh, set snapshot.index to a private controller file and snapshot.trustedRef to a reviewed Git ref. Keep that ref current in the submitting checkout. A new tree on the publisher must be reachable from that ref. The publisher writes to a separate copy. After a passing review, Titan checks the worker, result and tree, hashes the copy and atomically replaces the index. Other workers fetch the selected generation on demand. Use one publisher per index. Omit snapshot.index to return to the approved seed.
+
+If a candidate finishes before review approval, or the review reports gaps, the launcher returns `cache review required` and leaves the index unchanged. Inspect the QA request and the private candidate before retrying with a fresh key. A later review does not automatically publish a skipped candidate.
+
+To persist debug outputs, set outputRoot to a private directory outside the QA workspace on the same volume and configure workspaceRoot. Titan restores debug only for the same workspace, rustc digest and Git tree. It moves debug back after successful verification. An interrupted run can leave the next attempt cold. Desktop evidence is collected anew. For a cold control, disable outputRoot and enable freshTarget. Monitor disk usage and retire inactive trees, archived targets and snapshots when workers are idle.
+
+## Cached library tests
+
+Owner requirements apply to every build request for that owner. Use a separate owner for Node-only recipes if they should run without the Rust wrapper. A worker may advertise both toolchains. Matching checks the wrapper digest even when a previous version probe is still valid. Only the trusted Rust launchers set RUSTC_WRAPPER.
+
+Only a trusted launcher may invoke [cached_cargo.py](../../scripts/cached_cargo.py). Supply a private policy, fixed actor, unique attempt key, reviewed source root and library package. Require a registered build worker and pin cargo, rustc and rust-std as above. Use a read-only source snapshot with a populated private CARGO_HOME. The parent supervisor owns deadlines, termination and resource limits.
+
+For a cache-enabled owner, add `"sccache": "0.23.0"` to that owner's buildTools requirements and a matching absolute executable path and reviewed SHA-256 under each eligible worker's pins. Start the pinned daemon under a dedicated account with the approved backend and pass its local port. Keep each daemon and cache namespace exclusive to one trust domain. Do not pass backend credentials to Cargo. Keep the policy, tools and service immutable throughout the job.
+
+```text
+python -I scripts/cached_cargo.py policy.json primary run01 /reviewed/source example-lib --cache-port 4226
+```
+
+Add `--cache-incremental` to cache incremental outputs. The wrapper does not transfer the local compiler query state. To disable caching, omit both flags and remove the owner's sccache requirement. A requested wrapper without approval or a matching pin blocks the run. A live daemon can still miss or have a backend error. Check its counters separately from test success.
+
+The fixed command runs frozen Cargo library tests with one build job, one test thread and a temporary target per invocation. A successful exit requires a nonempty passing libtest summary with no ignored, measured or filtered cases. Compare the returned case names with the expected catalog. A completed claim records callback completion even if a test failed. Reconcile interrupted claims before retrying. See the [qualification notes](../journal/2027-01-01-compiler-cache.md).
+
 ## Matching local workers
 
 With a controller worker registry, put the reviewed `pins` map shown above on each worker that provides those tools. The owner requirements remain in buildTools. Worker profiles without pins provide no tools. Global pins apply only to the older local build callback without a worker registry. Existing installations using global pins and a registry must configure per-worker pins before enabling this version. An optional worker `owners` list restricts eligible project and principal pairs. Omit it to use the existing broker authorizations. Only authorized workers are considered.

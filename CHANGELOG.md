@@ -18,6 +18,7 @@
 - Reduce native dispatch overhead by reusing pinned compiler probe output during worker matching and loading sandbox dependencies only for execution.
 - Keep native brokers warm and let compatible test suites share a disposable lease with separate case selections and verified results.
 - Overlap native preflight checks, verify staged bytes through the original file handle and wake the scheduler on completion. Status and result reads no longer reserve a controller writer.
+- Trusted Windows Rust fleet jobs can schedule one or two builds using worker availability and matching Cargo outputs. They use stable workspaces and verified sccache snapshots. Operators can enable automatic refresh from a trusted publisher and preserve Cargo debug outputs per worker and source tree. The standalone library launcher supports a pinned wrapper and reports the passing cases.
 
 - Match local jobs to authorized workers using live tool probes, resource requirements, availability and expiry. Registered build workers now need per-worker pins and controller ledger version two.
 
