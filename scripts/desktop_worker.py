@@ -87,6 +87,22 @@ def route(endpoint,key,capability,digest,*rest):
 
 
 if __name__ == "__main__":
+    if sys.argv[1]=="--observe":
+        try:
+            raw=sys.stdin.buffer.read(8193)
+            if len(raw)>8192:
+                raise ValueError()
+            packet=json.loads(raw)
+            if not isinstance(packet,dict) or "op" in packet:
+                raise ValueError()
+            client=[sys.executable,"-I","-B",str(Path(__file__).with_name("service.py")),*sys.argv[2:5]]
+            report=submit(client,packet.pop("key"),"work.observe",timeout=10,**packet)
+        except (KeyError,TypeError,ValueError):
+            report={"error":"invalid"}
+        except (OSError,RuntimeError,subprocess.SubprocessError):
+            report={"error":"unavailable"}
+        print(json.dumps(report))
+        sys.exit(int("error" in report))
     if sys.argv[1]=="--controller":
         client=[sys.executable,"-I",str(Path(__file__).with_name("service.py")),*sys.argv[2:5]]
         sys.exit(route(client,*sys.argv[5:]))

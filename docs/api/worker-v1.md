@@ -35,3 +35,21 @@ The list reads the current workspace rows and excludes process IDs, results, con
 ## Worker
 
 After placement invoke `python -I scripts/desktop_worker.py BINARY CONFIG ACTOR RUN PROFILE DIGEST` in a fresh trusted attempt directory. The worker waits for admission, runs the approved build, exports and releases, then writes titan-output.json and one receipt chunk. Declare outputManifest with maxFiles 1 and both byte limits 262144. An interrupted adapter relies on the sweeper. Neither agents nor payloads get scheduler credentials.
+
+## QA observation
+
+Use `python -I scripts/desktop_worker.py --observe BINARY CONFIG ACTOR` from the trusted QA adapter. Pass one JSON attempt on stdin and read the JSON report on stdout. The adapter sends only `work.observe` to the existing private service. The scheduler keeps placement, retries and routing. The observer opens no ledger, claims no capacity and launches no tool, broker or guest. A blocked report exits zero. A request error exits one.
+
+Enroll a candidate in private `qaObservers` policy keyed by worker ID. Observation-only candidates need no controller configuration. The enrolled owner must match the authenticated actor's project and principal.
+
+```json
+{"qaObservers":{"candidate":{"owner":"project1/bot1","os":"windows","isolation":"machine","imageDigest":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","profileRevision":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","toolchainDigest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","cpu":2,"memoryMiB":256,"diskMiB":64,"heartbeatAtMs":1800000000000,"validUntilMs":1800000060000,"availability":"ready"}}}
+```
+
+Publish the snapshot atomically from trusted inventory. Use `windows` or `linux`, `machine` or `process`, and availability `ready`, `busy`, `booting`, `draining` or `unknown`. The limits describe qualified capacity. A future heartbeat or expired snapshot reports stale. Use current Unix milliseconds for the heartbeat, expiry and request deadline.
+
+```json
+{"key":"attempt-1","worker":"candidate","sourceDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","profileRevision":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","toolchainDigest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","os":"windows","isolation":"machine","cpu":2,"memoryMiB":256,"diskMiB":64,"deadlineMs":1800000060000}
+```
+
+Pass the scheduler's immutable attempt ID as `key`. Use lowercase SHA-256 digests for the source snapshot, profile revision, toolchain manifest and image. The stable `leaseKey` identifies a proposed lease for this actor, owner, attempt and worker qualification. It has no broker authority. Eligibility is recalculated from the snapshot on each read. The report includes heartbeat, OS, qualified isolation, image digest, availability, readiness and one bounded diagnostic code in `logs`. Observation reports `dispatch: false`, `result: null` and `cleanup: "not_started"`.

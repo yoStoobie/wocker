@@ -12,6 +12,7 @@ import uuid
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import build_tools
+import observation
 import preflight
 import reliability
 import routing
@@ -74,14 +75,17 @@ def build_job(config,actor,packet,run):
 
 def request(binary,config,actor,packet,run=None):
     host=json.loads(Path(config).read_text())
-    if not host.get("controller"):
+    op=packet.get("op")
+    if op!="work.observe" and not host.get("controller"):
         return {"error":"disabled"}
     op,key=packet["op"],packet["key"]
     owner=host["actors"].get(actor)
     if not owner or now()>=host.get("expires",{}).get(actor,2**63):
         return {"error":"denied"}
-    if not re.fullmatch("[a-zA-Z0-9_-]{1,96}",key):
+    if not isinstance(key,str) or not re.fullmatch("[a-zA-Z0-9_-]{1,96}",key):
         return {"error":"invalid"}
+    if op=="work.observe" and run is None:
+        return observation.inspect(host,actor,owner,packet,now())
     if op=="work.build-preflight":
         if "workers" in host["controller"]:
             return routing.build(config,host,actor,owner,packet,run,ledger)

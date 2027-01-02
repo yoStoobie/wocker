@@ -16,6 +16,8 @@
 
 ### Added
 
+- Report enrollment, availability and attempt eligibility through the dispatch-disabled QA observer.
+
 - Provide quota-enforced temporary files for approved Rust suites, verify file operations before running tests and distinguish setup, test and coverage failures.
 
 - Inspect worker requirements, run approved dependency probes and verify up to 100 selected Rust tests from one registered binary.

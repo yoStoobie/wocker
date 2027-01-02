@@ -1,5 +1,7 @@
 # Titan architecture
 
+The [QA observer](../../scripts/observation.py) evaluates one explicitly enrolled candidate through the private service. Its inventory is separate from the dispatch registry. It returns advisory readiness and a proposed lease key without opening either ledger.
+
 The [controller recovery checks](../../scripts/reliability.py) read broker records and resource charges without changing broker state. The dispatcher owns the queue, its exclusive lock and a heartbeat beside it. Admission waits run independently for each logical worker. See the [operator contract](../api/controller-v1.md) and [recovery decision](../adr/006-controller-recovery.md).
 
 The [standalone service](../../scripts/service.py), [Home projection](../../scripts/home.py) and [worker](../../scripts/desktop_worker.py) use the [local broker](../../src/bin/desktop/main.rs). The [admission transaction](../../src/bin/desktop/admission.rs) binds each attempt to a stable project and principal, charges quotas and persists intent before calling the [driver](../../src/bin/desktop/driver.rs). The [ledger](../../migrations/desktop/0001.sql) and [workspace index](../../migrations/desktop/0002.sql) preserve evidence and ownership between runs.
