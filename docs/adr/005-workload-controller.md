@@ -2,6 +2,8 @@
 
 Pending maintainer review.
 
+Keep QA observations in a separate enrollment map. The worker can compare a scheduler attempt against an expiring inventory snapshot without opening a ledger or entering local admission. A proposed lease key names the immutable inputs and qualification. It grants no execution authority. See [QA observation](../api/worker-v1.md#qa-observation).
+
 A client submits a stable, owner-scoped key, an approved digest or ordered batch and capability requirements over the existing private service. The [controller contract](../api/controller-v1.md) applies equally to standalone tools and connected services. Keep machine placement and remote credentials outside the controller. Use local, profile-bound execution slots behind a FIFO. The broker remains the only lease and workload authority. Run fixed, digest-pinned tool probes on the build worker before invoking its trusted build function. Keep the executable search path private to prevent an undeclared plugin from satisfying a requirement.
 
 Keep worker-specific pins local to each executor. Recheck the queue head against current policy before charging a lease. A synchronous build reserves a worker with a durable claim. Its private output stays with the caller. An interrupted build blocks reuse until reconciliation.
